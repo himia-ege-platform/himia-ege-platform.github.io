@@ -396,7 +396,7 @@ FIRST_SUBMISSION_ID_KEY = STORAGE_KEY + '_first_submission_id_v4';
 FIRST_ATTEMPT_RESULTS_KEY = STORAGE_KEY + '_first_attempts_v4';
 COMPLETED_RECORD_STORAGE_KEY = STORAGE_KEY + '_completed_record_v4';
 }
-const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxawjhfDXzoFWjgxNCnmqLzo-sz1CwlVa5Yr71UJvQlVvKtgQW68PkddrwizB3jUosl9w/exec";
+const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbyFOyk0z3LhUNGUFHyn8RkouEKc89s4aAvnrDw0mjbxb5txdfFpKXdgPYA_HYJVcxUxcA/exec";
 let TOTAL_MAX_PRIMARY = 0;
 let PART1_MAX_PRIMARY = 0;
 let PART2_MAX_PRIMARY = 0;
@@ -3570,7 +3570,8 @@ solBox.style.display = 'block';
 });
 };
 const fetchGasVariantTasksViaGetOrJsonp = function(timeoutMs) {
-if (!GAS_WEB_APP_URL || !submitEmailClean || !(activeAuthSess && activeAuthSess.sessionToken) || typeof fetchGasGetOrJsonpFallback !== 'function') {
+const authSessionTok = (activeAuthSess && activeAuthSess.sessionToken) || '';
+if (!GAS_WEB_APP_URL || !submitEmailClean || (!authSessionTok && !submitFbTicketId) || typeof fetchGasGetOrJsonpFallback !== 'function') {
 return Promise.resolve(false);
 }
 const cleanTForRev = stripAttemptSuffixFromVariantTitle(effectiveTitle || VARIANT_TITLE || '') || effectiveTitle || VARIANT_TITLE || '';
@@ -3578,7 +3579,7 @@ const expectsPart2 = TASK_META.some(function(m) { return Boolean(m && m.isDetail
 return fetchGasGetOrJsonpFallback({
 action: 'get_variant_tasks',
 email: submitEmailClean,
-sessionToken: activeAuthSess.sessionToken,
+sessionToken: authSessionTok,
 fbTicketId: submitFbTicketId,
 tokenUuid: PERSONAL_TOKEN_ID || '',
 tokenId: PERSONAL_TOKEN_ID || '',
@@ -3603,11 +3604,12 @@ return false;
 const fetchSolutionsViaVpnFreeChannels = function(opts) {
 const optObj = (opts && typeof opts === 'object') ? opts : {};
 const includeGasGet = Boolean(optObj.includeGasGet);
+const skipTrainerPool = Boolean(optObj.skipTrainerPool);
 const tasksListNow = Array.isArray(currentMatchedTasks) && currentMatchedTasks.length > 0
 ? currentMatchedTasks
 : TASK_META.map(function(m) { return { id: m.id, fipiCode: m.fipiCode, line: m.line }; });
 const checks = [];
-if (typeof fbEnrichTasksFromTrainerRevPool === 'function' && tasksListNow.length > 0) {
+if (!skipTrainerPool && typeof fbEnrichTasksFromTrainerRevPool === 'function' && tasksListNow.length > 0) {
 checks.push(
 fbEnrichTasksFromTrainerRevPool(tasksListNow).then(function(fbEn) {
 if (fbEn && fbEn.ok && fbEn.matchedCount > 0) {
@@ -3622,7 +3624,7 @@ checks.push(
 fetchPortalVariantTasksFromFirebase(submitEmailClean, PERSONAL_TOKEN_ID, 'review', submitFbTicketId, 5000).then(function(revDoc) {
 if (revDoc && revDoc.ok && Array.isArray(revDoc.tasks) && revDoc.tasks.length > 0) {
 const ext = extractMapsFromTasksList(revDoc.tasks);
-if (ext.count > 0) {
+if (ext.count > 0 || ext.p2SolCount > 0) {
 return applyRecoveredSolutionsOnce(ext.aMap, ext.sMap, null);
 }
 }
@@ -3649,9 +3651,109 @@ payload: gasExamResultPayload,
 fallbackPayload: gasExamResultFallbackPayload
 };
 let retryInFlight = false;
+let autoRecoveryPromise = null;
+let autoRecoveryCompleted = false;
+const runProgressiveAutoSolutionRecovery = function() {
+if (hasAllRequiredUnlockedSolutions()) {
+solutionsHydratedInThisSubmit = true;
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = true;
+autoRecoveryCompleted = true;
+return Promise.resolve(true);
+}
+if (autoRecoveryPromise) return autoRecoveryPromise;
+window.__fipiSolutionsUnlockInFlight = true;
+const canCheckFb = Boolean(submitEmailClean && PERSONAL_TOKEN_ID && typeof fetchPortalVariantTasksFromFirebase === 'function');
+const authTokNow = (activeAuthSess && activeAuthSess.sessionToken) || '';
+const canCheckGasGet = Boolean(GAS_WEB_APP_URL && submitEmailClean && (authTokNow || submitFbTicketId) && typeof fetchGasGetOrJsonpFallback === 'function');
+const canCheckTrainerPool = Boolean(typeof fbEnrichTasksFromTrainerRevPool === 'function');
+if (!canCheckFb && !canCheckGasGet && !canCheckTrainerPool) {
+autoRecoveryCompleted = true;
+return Promise.resolve(false);
+}
+const waveDelays = [450, 900, 1400, 2000, 2800, 3800];
+let waveIdx = 0;
+const runWave = function() {
+if (!isExamSubmitted || isViewingFromHistory || myReportSeq !== window.__fipiSilentReportSeq) {
+return Promise.resolve(hasAllRequiredUnlockedSolutions());
+}
+if (hasAllRequiredUnlockedSolutions()) {
+solutionsHydratedInThisSubmit = true;
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = true;
+return Promise.resolve(true);
+}
+window.__fipiSolutionsUnlockInFlight = true;
+const currentWave = waveIdx++;
+const tasksListNow = Array.isArray(currentMatchedTasks) && currentMatchedTasks.length > 0
+? currentMatchedTasks
+: TASK_META.map(function(m) { return { id: m.id, fipiCode: m.fipiCode, line: m.line }; });
+const checks = [
+canCheckFb ? fetchPortalVariantTasksFromFirebase(submitEmailClean, PERSONAL_TOKEN_ID, 'review', submitFbTicketId, 4500).catch(function() { return null; }) : Promise.resolve(null),
+(canCheckFb && typeof fetchStudentPortalFromFirebase === 'function')
+? fetchStudentPortalFromFirebase(submitEmailClean, submitFbTicketId, 4500).catch(function() { return null; })
+: Promise.resolve(null),
+canCheckGasGet ? fetchGasVariantTasksViaGetOrJsonp(9000).catch(function() { return false; }) : Promise.resolve(false),
+(currentWave === 0 && canCheckTrainerPool && tasksListNow.length > 0)
+? fbEnrichTasksFromTrainerRevPool(tasksListNow).catch(function() { return null; })
+: Promise.resolve(null)
+];
+return Promise.all(checks).then(function(arr) {
+if (arr[2] === true || hasAllRequiredUnlockedSolutions()) {
+solutionsHydratedInThisSubmit = true;
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = true;
+return true;
+}
+const fbEn = arr[3];
+if (fbEn && fbEn.ok && fbEn.matchedCount > 0) {
+applyRecoveredSolutionsOnce(fbEn.answersMap, fbEn.solutionsMap, null);
+}
+const revDoc = arr[0];
+const portalDoc = arr[1];
+if (revDoc && revDoc.ok && Array.isArray(revDoc.tasks) && revDoc.tasks.length > 0) {
+const ext = extractMapsFromTasksList(revDoc.tasks);
+const histArr = portalDoc && Array.isArray(portalDoc.historyRecords) ? portalDoc.historyRecords : [];
+const matchedSrvRec = histArr.find(function(h) {
+return h && (
+String(h.id || '') === String(subId) ||
+(PERSONAL_TOKEN_ID && String(h.personalTokenId || h.tokenId || h.tokenUuid || '').split('__retry_')[0] === String(PERSONAL_TOKEN_ID).split('__retry_')[0])
+);
+}) || null;
+if (ext.count > 0 || ext.p2SolCount > 0) {
+applyRecoveredSolutionsOnce(ext.aMap, ext.sMap, matchedSrvRec);
+}
+}
+if (hasAllRequiredUnlockedSolutions()) {
+solutionsHydratedInThisSubmit = true;
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = true;
+return true;
+}
+if (waveIdx < waveDelays.length && isExamSubmitted && !isViewingFromHistory) {
+return new Promise(function(resolve) { setTimeout(resolve, waveDelays[waveIdx]); }).then(runWave);
+}
+return false;
+});
+};
+autoRecoveryPromise = new Promise(function(resolve) { setTimeout(resolve, waveDelays[0]); })
+.then(runWave)
+.then(function(okAuto) {
+autoRecoveryCompleted = true;
+autoRecoveryPromise = null;
+return Boolean(okAuto || hasAllRequiredUnlockedSolutions());
+})
+.catch(function() {
+autoRecoveryCompleted = true;
+autoRecoveryPromise = null;
+return hasAllRequiredUnlockedSolutions();
+});
+return autoRecoveryPromise;
+};
 window.retryUnlockSolutionsForCurrentExam = function() {
 if (hasAllRequiredUnlockedSolutions()) {
 window.__unlockedAnswersLoaded = true;
+window.__fipiSolutionsUnlockInFlight = false;
 return Promise.resolve(true);
 }
 if (retryInFlight) return Promise.resolve(false);
@@ -3682,7 +3784,7 @@ if (gasRes && gasRes.ok && (hasAnyMapValues(gasRes.answersMap) || hasAnyMapValue
 applyVerifiedGasExamData(gasRes);
 if (hasAllRequiredUnlockedSolutions()) return true;
 }
-return fetchSolutionsViaVpnFreeChannels({ includeGasGet: true, gasGetTimeoutMs: 10000 });
+return runProgressiveAutoSolutionRecovery();
 }).catch(function() {
 try {
 fetch(GAS_WEB_APP_URL, {
@@ -3694,9 +3796,7 @@ headers: { 'Content-Type': 'text/plain;charset=utf-8' },
 body: postBodyStr
 }).catch(function() {});
 } catch (eRc) {}
-return new Promise(function(resolve) { setTimeout(resolve, 1400); }).then(function() {
-return fetchSolutionsViaVpnFreeChannels({ includeGasGet: true, gasGetTimeoutMs: 10000 });
-});
+return runProgressiveAutoSolutionRecovery();
 });
 })
 .then(function(okFinal) {
@@ -3714,56 +3814,6 @@ retryInFlight = false;
 finalizePendingSolutionPlaceholders();
 return false;
 });
-};
-const pollFirestoreForGradedExamFallback = function() {
-const canCheckFb = Boolean(submitEmailClean && PERSONAL_TOKEN_ID && typeof fetchPortalVariantTasksFromFirebase === 'function');
-const canCheckGasGet = Boolean(GAS_WEB_APP_URL && submitEmailClean && activeAuthSess && activeAuthSess.sessionToken && typeof fetchGasGetOrJsonpFallback === 'function');
-if (!canCheckFb && !canCheckGasGet) {
-return Promise.resolve(false);
-}
-let polls = 0;
-const delays = [650, 900, 1100, 1300];
-const stepPoll = function() {
-if (hasAllRequiredUnlockedSolutions()) {
-solutionsHydratedInThisSubmit = true;
-return Promise.resolve(true);
-}
-polls++;
-const pList = [
-canCheckFb ? fetchPortalVariantTasksFromFirebase(submitEmailClean, PERSONAL_TOKEN_ID, 'review', submitFbTicketId, 5000).catch(function() { return null; }) : Promise.resolve(null),
-(canCheckFb && typeof fetchStudentPortalFromFirebase === 'function')
-? fetchStudentPortalFromFirebase(submitEmailClean, submitFbTicketId, 5000).catch(function() { return null; })
-: Promise.resolve(null),
-(canCheckGasGet && polls >= 2) ? fetchGasVariantTasksViaGetOrJsonp(8500) : Promise.resolve(false)
-];
-return Promise.all(pList).then(function(arr) {
-if (arr[2] === true || hasAllRequiredUnlockedSolutions()) {
-solutionsHydratedInThisSubmit = true;
-return true;
-}
-const revDoc = arr[0];
-const portalDoc = arr[1];
-if (revDoc && revDoc.ok && Array.isArray(revDoc.tasks) && revDoc.tasks.length > 0) {
-const ext = extractMapsFromTasksList(revDoc.tasks);
-const histArr = portalDoc && Array.isArray(portalDoc.historyRecords) ? portalDoc.historyRecords : [];
-const matchedSrvRec = histArr.find(function(h) {
-return h && (
-String(h.id || '') === String(subId) ||
-(PERSONAL_TOKEN_ID && String(h.personalTokenId || h.tokenId || h.tokenUuid || '').split('__retry_')[0] === String(PERSONAL_TOKEN_ID).split('__retry_')[0])
-);
-}) || null;
-if (ext.count > 0 || ext.p2SolCount > 0) {
-const okNow = applyRecoveredSolutionsOnce(ext.aMap, ext.sMap, matchedSrvRec);
-if (okNow) return true;
-}
-}
-if (polls < delays.length && !hasAllRequiredUnlockedSolutions()) {
-return new Promise(function(resolve) { setTimeout(resolve, delays[polls]); }).then(stepPoll);
-}
-return hasAllRequiredUnlockedSolutions();
-});
-};
-return new Promise(function(resolve) { setTimeout(resolve, delays[0]); }).then(stepPoll);
 };
 let noCorsNudgeSent = false;
 const sendNoCorsExamFallbackOnce = function() {
@@ -3785,12 +3835,15 @@ redirect: 'follow',
 credentials: 'omit',
 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
 body: JSON.stringify(gasExamResultPayload)
-}, attemptNo === 1 ? 9000 : 14000).catch(function() {
+}, attemptNo === 1 ? 6500 : 9000).catch(function() {
 if (attemptNo === 1) {
 sendNoCorsExamFallbackOnce();
+if (!hasAllRequiredUnlockedSolutions()) {
+void runProgressiveAutoSolutionRecovery();
+}
 }
 if (attemptNo < 2) {
-return new Promise(function(resolve) { setTimeout(resolve, 300); }).then(function() {
+return new Promise(function(resolve) { setTimeout(resolve, 250); }).then(function() {
 return postExamResultAttempt(attemptNo + 1);
 });
 }
@@ -3800,25 +3853,16 @@ return null;
 const fastVpnFreePromise = (!solutionsHydratedInThisSubmit)
 ? fetchSolutionsViaVpnFreeChannels({ includeGasGet: false }).catch(function() { return false; })
 : Promise.resolve(true);
-const scheduleSingleQuietRecovery = function() {
-window.__fipiAutoRetryUsedForSubId = window.__fipiAutoRetryUsedForSubId || {};
-if (window.__fipiAutoRetryUsedForSubId[subId] || hasAllRequiredUnlockedSolutions()) return;
-window.__fipiAutoRetryUsedForSubId[subId] = true;
-setTimeout(function() {
-if (!isExamSubmitted || isViewingFromHistory || hasAllRequiredUnlockedSolutions()) return;
-fetchSolutionsViaVpnFreeChannels({ includeGasGet: true, gasGetTimeoutMs: 10000 }).then(function(okLate) {
-if (!okLate && !hasAllRequiredUnlockedSolutions()) {
-finalizePendingSolutionPlaceholders();
-}
-}).catch(function() {});
-}, 3500);
-};
+let gasSyncStarted = false;
 const triggerGasExamResultSync = function() {
+if (gasSyncStarted) return;
+gasSyncStarted = true;
 const earlyNoCorsTimer = setTimeout(function() {
 if (!hasAllRequiredUnlockedSolutions()) {
 sendNoCorsExamFallbackOnce();
+void runProgressiveAutoSolutionRecovery();
 }
-}, 3500);
+}, 1200);
 postExamResultAttempt(1)
 .then(function(gasData) {
 clearTimeout(earlyNoCorsTimer);
@@ -3826,13 +3870,10 @@ if (!gasData || !gasData.ok) {
 sendNoCorsExamFallbackOnce();
 return Promise.all([
 fastVpnFreePromise,
-pollFirestoreForGradedExamFallback(),
-(!hasAllRequiredUnlockedSolutions() ? fetchSolutionsViaVpnFreeChannels({ includeGasGet: true, gasGetTimeoutMs: 11000 }).catch(function() { return false; }) : Promise.resolve(true))
+runProgressiveAutoSolutionRecovery()
 ]).then(function(resArr) {
-const recoveredAny = Boolean(hasAllRequiredUnlockedSolutions() || resArr[0] || resArr[1] || resArr[2]);
+const recoveredAny = Boolean(hasAllRequiredUnlockedSolutions() || resArr[0] || resArr[1]);
 if (!recoveredAny) {
-finalizePendingSolutionPlaceholders();
-scheduleSingleQuietRecovery();
 const hasLocalSaltedVerifier = Array.isArray(currentMatchedTasks) && currentMatchedTasks.some(function(t) {
 return Boolean(t && ((t.vs && Array.isArray(t.vh) && t.vh.length > 0) || String(t.answer || '').trim()));
 });
@@ -3841,12 +3882,16 @@ applyVerifiedGasExamData({ ok: true, serverRecalculated: true });
 finalizePendingSolutionPlaceholders();
 return;
 }
+finalizePendingSolutionPlaceholders();
 if (window.__isVerifyingExamWithServer) {
 const errTxt = (gasData && gasData.error)
 ? String(gasData.error)
 : 'Не удалось связаться с сервером проверки. Проверьте интернет и нажмите «Повторить проверку».';
 setExamVerifyingOverlayState(true, errTxt);
 }
+} else {
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = hasAllRequiredUnlockedSolutions();
 }
 });
 }
@@ -3854,13 +3899,16 @@ applyVerifiedGasExamData(gasData);
 solutionsHydratedInThisSubmit = hasAllRequiredUnlockedSolutions();
 window.__fipiSolutionsUnlockInFlight = !solutionsHydratedInThisSubmit;
 if (!solutionsHydratedInThisSubmit) {
+sendNoCorsExamFallbackOnce();
 Promise.all([
 fastVpnFreePromise,
-fetchSolutionsViaVpnFreeChannels({ includeGasGet: true, gasGetTimeoutMs: 10000 }).catch(function() { return false; })
+runProgressiveAutoSolutionRecovery()
 ]).then(function() {
 if (!hasAllRequiredUnlockedSolutions()) {
 finalizePendingSolutionPlaceholders();
-scheduleSingleQuietRecovery();
+} else {
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = true;
 }
 });
 }
@@ -3915,15 +3963,17 @@ clearTimeout(earlyNoCorsTimer);
 sendNoCorsExamFallbackOnce();
 Promise.all([
 fastVpnFreePromise,
-pollFirestoreForGradedExamFallback()
+runProgressiveAutoSolutionRecovery()
 ]).then(function(resArr) {
 const recoveredViaFb = Boolean(hasAllRequiredUnlockedSolutions() || resArr[0] || resArr[1]);
 if (!recoveredViaFb) {
 finalizePendingSolutionPlaceholders();
-scheduleSingleQuietRecovery();
 if (window.__isVerifyingExamWithServer) {
 setExamVerifyingOverlayState(true, 'Не удалось связаться с сервером проверки. Проверьте интернет и нажмите «Повторить проверку».');
 }
+} else {
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = hasAllRequiredUnlockedSolutions();
 }
 });
 });
@@ -3960,9 +4010,18 @@ firstAttemptMax: p2p.firstAttemptMax
 } catch (eAutoP2) {}
 }, 6000);
 if (!hasAllRequiredUnlockedSolutions()) {
+const slowFbTriggerTimer = setTimeout(function() {
+if (!hasAllRequiredUnlockedSolutions() && isExamSubmitted && !isViewingFromHistory) {
+triggerGasExamResultSync();
+}
+}, 1200);
 fastVpnFreePromise.then(function(okVpnFree) {
+clearTimeout(slowFbTriggerTimer);
 if (!okVpnFree && !hasAllRequiredUnlockedSolutions()) {
 triggerGasExamResultSync();
+} else if (hasAllRequiredUnlockedSolutions()) {
+window.__fipiSolutionsUnlockInFlight = false;
+window.__unlockedAnswersLoaded = true;
 }
 });
 }
