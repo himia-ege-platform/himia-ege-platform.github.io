@@ -393,6 +393,200 @@ FIRST_SUBMISSION_ID_KEY = STORAGE_KEY + '_first_submission_id_v4';
 FIRST_ATTEMPT_RESULTS_KEY = STORAGE_KEY + '_first_attempts_v4';
 COMPLETED_RECORD_STORAGE_KEY = STORAGE_KEY + '_completed_record_v4';
 }
+window.__fipiCloudProgressByKey = window.__fipiCloudProgressByKey || Object.create(null);
+function getCanonicalCloudProgressKey(tokenUuid, variantTitle) {
+if (typeof fbComputePortalProgressKey === 'function') {
+return fbComputePortalProgressKey(tokenUuid, variantTitle);
+}
+const cleanTok = String(tokenUuid || '').trim();
+if (cleanTok) return 'tok:' + cleanTok;
+const cleanTitle = String(variantTitle || '').trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 120);
+return cleanTitle ? ('ttl:' + cleanTitle) : '';
+}
+function getActiveProgressSessionEmail() {
+try {
+const s = (typeof loadAuthenticatedStudentSession === 'function' ? loadAuthenticatedStudentSession() : null) || currentStudentSession;
+const em = (s && s.email) ? String(s.email).trim().toLowerCase() : String(INITIAL_RECIPIENT_EMAIL || '').trim().toLowerCase();
+return em;
+} catch (e) {
+return String(INITIAL_RECIPIENT_EMAIL || '').trim().toLowerCase();
+}
+}
+function clearLocalDraftForVariant(tokenUuid, variantTitle) {
+try {
+const sk = getVariantSpecificStorageKey(tokenUuid, variantTitle);
+localStorage.removeItem(sk);
+localStorage.removeItem(sk + '_first_attempts_v4');
+} catch (eRmSk) {}
+try {
+const rawAct = localStorage.getItem(ACTIVE_EXAM_IN_PROGRESS_KEY);
+if (rawAct) {
+const actObj = JSON.parse(rawAct);
+if (actObj && ((skMatch(actObj.storageKey, getVariantSpecificStorageKey(tokenUuid, variantTitle))) || (typeof isVariantMatchedByTokenOrTitle === 'function' && isVariantMatchedByTokenOrTitle(tokenUuid, variantTitle, actObj.tokenUuid, actObj.variantTitle)))) {
+localStorage.removeItem(ACTIVE_EXAM_IN_PROGRESS_KEY);
+}
+}
+} catch (eRmAct) {}
+try {
+const rawSolv = localStorage.getItem(ACTIVE_SOLVING_VARIANT_STORAGE_KEY);
+if (rawSolv) {
+const solvObj = JSON.parse(rawSolv);
+if (solvObj && ((skMatch(solvObj.storageKey, getVariantSpecificStorageKey(tokenUuid, variantTitle))) || (typeof isVariantMatchedByTokenOrTitle === 'function' && isVariantMatchedByTokenOrTitle(tokenUuid, variantTitle, solvObj.tokenUuid, solvObj.variantTitle)))) {
+localStorage.removeItem(ACTIVE_SOLVING_VARIANT_STORAGE_KEY);
+}
+}
+} catch (eRmSolv) {}
+function skMatch(a, b) {
+return Boolean(a && b && String(a) === String(b));
+}
+}
+function buildCompactCloudProgressEntry(isSubmittedOverride) {
+const k = getCanonicalCloudProgressKey(PERSONAL_TOKEN_ID, VARIANT_TITLE);
+if (!k) return null;
+const sparseA = {};
+Object.keys(savedAnswers || {}).forEach(function(idx) {
+const val = savedAnswers[idx];
+if (val != null && String(val) !== '') sparseA[idx] = String(val).slice(0, 200);
+});
+const sparseP2 = {};
+Object.keys(savedPart2Notes || {}).forEach(function(idx) {
+const val = savedPart2Notes[idx];
+if (val != null && String(val).trim() !== '') sparseP2[idx] = String(val).slice(0, 1200);
+});
+const sparseS2 = {};
+Object.keys(part2Scores || {}).forEach(function(idx) {
+if (typeof part2Scores[idx] === 'number') sparseS2[idx] = part2Scores[idx];
+});
+const sparseL2 = {};
+Object.keys(part2ScoreLocked || {}).forEach(function(idx) {
+if (part2ScoreLocked[idx]) sparseL2[idx] = true;
+});
+const sparseAtt = {};
+Object.keys(taskAttempts || {}).forEach(function(idx) {
+if (Number(taskAttempts[idx]) > 0) sparseAtt[idx] = Number(taskAttempts[idx]);
+});
+const sparseFa = {};
+Object.keys(firstAttemptResults || {}).forEach(function(idx) {
+const fa = firstAttemptResults[idx];
+if (fa && typeof fa === 'object') {
+sparseFa[idx] = {
+state: String(fa.state || 'wrong'),
+points: Number(fa.points) || 0,
+maxPts: Number(fa.maxPts) || 1,
+userAnswer: fa.userAnswer != null ? String(fa.userAnswer).slice(0, 200) : ''
+};
+}
+});
+const sparseSol = {};
+Object.keys(taskSolutionUnlocked || {}).forEach(function(idx) {
+if (taskSolutionUnlocked[idx]) sparseSol[idx] = true;
+});
+const sparseCpy = {};
+Object.keys(taskCopyUnlocked || {}).forEach(function(idx) {
+if (taskCopyUnlocked[idx]) sparseCpy[idx] = true;
+});
+const nowTs = Date.now();
+const subFlag = Boolean(isSubmittedOverride);
+return {
+v: 1,
+k: k,
+u: nowTs,
+tok: PERSONAL_TOKEN_ID || '',
+ttl: VARIANT_TITLE || '',
+vid: (typeof DECODED_URL_K !== 'undefined' && DECODED_URL_K && (DECODED_URL_K.v || DECODED_URL_K.id)) || '',
+tids: Array.isArray(TASK_META) ? TASK_META.map(function(m) { return (m && m.id) || ''; }).filter(Boolean).join(',') : '',
+fe: Boolean(IS_FULL_EXAM_VARIANT),
+tr: Boolean(window.__isCurrentVariantTrainerCollection),
+sub: subFlag,
+subAt: subFlag ? nowTs : 0,
+run: Boolean(!subFlag && (hasStartedSession || isSessionActivelyRunning)),
+tm: timerMode || (IS_FULL_EXAM_VARIANT ? 'standard' : 'training'),
+idur: IS_FULL_EXAM_VARIANT ? (Number(initialDurationSeconds) || 12600) : 0,
+st: Number(examStartedAtMs) || 0,
+end: IS_FULL_EXAM_VARIANT ? (Number(examEndTimeTimestamp) || 0) : 0,
+rem: IS_FULL_EXAM_VARIANT ? Math.max(0, Number(remainingSeconds) || 0) : 0,
+rt: Boolean(isRetakeSession),
+an: Number(currentRetakeAttemptNumber) || (isRetakeSession ? 2 : 1),
+a: sparseA,
+p2: sparseP2,
+s2: sparseS2,
+l2: sparseL2,
+att: sparseAtt,
+fa: sparseFa,
+sol: sparseSol,
+cpy: sparseCpy
+};
+}
+function buildSubmittedCloudTombstone(tokOpt, ttlOpt, vidOpt, isRetakeOpt, attemptNumOpt, isFullExamOpt, isTrainerOpt) {
+const tokVal = tokOpt !== undefined ? String(tokOpt || '') : String(PERSONAL_TOKEN_ID || '');
+const ttlVal = ttlOpt !== undefined ? String(ttlOpt || '') : String(VARIANT_TITLE || '');
+const k = getCanonicalCloudProgressKey(tokVal, ttlVal);
+if (!k) return null;
+const nowTs = Date.now();
+return {
+v: 1,
+k: k,
+u: nowTs,
+tok: tokVal,
+ttl: ttlVal,
+vid: vidOpt !== undefined ? String(vidOpt || '') : String((typeof DECODED_URL_K !== 'undefined' && DECODED_URL_K && (DECODED_URL_K.v || DECODED_URL_K.id)) || ''),
+fe: typeof isFullExamOpt === 'boolean' ? isFullExamOpt : Boolean(IS_FULL_EXAM_VARIANT),
+tr: typeof isTrainerOpt === 'boolean' ? isTrainerOpt : Boolean(window.__isCurrentVariantTrainerCollection),
+sub: true,
+subAt: nowTs,
+run: false,
+rt: typeof isRetakeOpt === 'boolean' ? isRetakeOpt : Boolean(isRetakeSession),
+an: Number(attemptNumOpt) || Number(currentRetakeAttemptNumber) || (isRetakeSession ? 2 : 1)
+};
+}
+function flushCloudPortalProgressNow(useKeepalive, overrideEntry) {
+try {
+if (window.__FIPI_LOGOUT_LOCKED__ || (typeof isExplicitlyLoggedOutFlagSet === 'function' && isExplicitlyLoggedOutFlagSet())) return false;
+if (isViewingFromHistory && !overrideEntry) return false;
+const cleanEm = getActiveProgressSessionEmail();
+if (!cleanEm) return false;
+if (!overrideEntry && isExamSubmitted) return false;
+if (!overrideEntry && (!TASK_META || TASK_META.length === 0)) return false;
+const entry = overrideEntry || buildCompactCloudProgressEntry(false);
+if (!entry || !entry.k) return false;
+if (window.__fipiCloudProgPushTimer) {
+clearTimeout(window.__fipiCloudProgPushTimer);
+window.__fipiCloudProgPushTimer = null;
+}
+window.__fipiLastCloudProgPushTs = Date.now();
+window.__fipiCloudProgressByKey = window.__fipiCloudProgressByKey || Object.create(null);
+window.__fipiCloudProgressByKey[entry.k] = entry;
+const fbTick = typeof getStudentFbTicketId === 'function' ? String(getStudentFbTicketId(cleanEm) || '') : '';
+if (useKeepalive && typeof savePortalProgressEntryToFirebaseKeepalive === 'function') {
+savePortalProgressEntryToFirebaseKeepalive(cleanEm, entry, { fbTicketId: fbTick });
+return true;
+}
+if (typeof savePortalProgressEntryToFirebase === 'function') {
+savePortalProgressEntryToFirebase(cleanEm, entry, { fbTicketId: fbTick, keepalive: Boolean(useKeepalive) }).catch(function() {});
+return true;
+}
+return false;
+} catch (eFlP) {
+return false;
+}
+}
+function scheduleCloudPortalProgressPush(delayMs) {
+try {
+if (isViewingFromHistory || isExamSubmitted || window.__FIPI_LOGOUT_LOCKED__) return;
+if (typeof isExplicitlyLoggedOutFlagSet === 'function' && isExplicitlyLoggedOutFlagSet()) return;
+const cleanEm = getActiveProgressSessionEmail();
+if (!cleanEm || !TASK_META || TASK_META.length === 0) return;
+if (window.__fipiCloudProgPushTimer) {
+clearTimeout(window.__fipiCloudProgPushTimer);
+window.__fipiCloudProgPushTimer = null;
+}
+const waitMs = Math.max(120, Number(delayMs) || 750);
+window.__fipiCloudProgPushTimer = setTimeout(function() {
+window.__fipiCloudProgPushTimer = null;
+flushCloudPortalProgressNow(false);
+}, waitMs);
+} catch (eSchP) {}
+}
 const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbxOE9tye5sSfZSP27V54J4rX1gGWsV7h9UnzVPp0ZCVPwf5bG243Fu-URYYmUhaNsO-sg/exec";
 let TOTAL_MAX_PRIMARY = 0;
 let PART1_MAX_PRIMARY = 0;
@@ -670,7 +864,12 @@ const timerPill = document.getElementById('exam-timer-pill');
 if (timerDisplay) timerDisplay.textContent = fmt;
 if (miniTimerDisplay) miniTimerDisplay.textContent = fmt;
 if (timerPill) timerPill.classList.toggle('warning', remainingSeconds <= 600);
+window.__fipiTimerTickingSave = true;
+try {
 persistState();
+} finally {
+window.__fipiTimerTickingSave = false;
+}
 if (remainingSeconds <= 0) {
 if (timerInterval) {
 clearInterval(timerInterval);
@@ -1163,13 +1362,35 @@ disableActiveExamProtection();
 clearActiveExamInProgress();
 try {
 localStorage.removeItem(STORAGE_KEY);
+localStorage.removeItem(FIRST_ATTEMPT_RESULTS_KEY);
 localStorage.removeItem(ACTIVE_SOLVING_VARIANT_STORAGE_KEY);
 } catch (e) {}
+const resetCloudEntry = {
+v: 1,
+k: getCanonicalCloudProgressKey(PERSONAL_TOKEN_ID, VARIANT_TITLE),
+u: Date.now(),
+tok: PERSONAL_TOKEN_ID || '',
+ttl: VARIANT_TITLE || '',
+vid: (typeof DECODED_URL_K !== 'undefined' && DECODED_URL_K && (DECODED_URL_K.v || DECODED_URL_K.id)) || '',
+fe: Boolean(IS_FULL_EXAM_VARIANT),
+tr: Boolean(window.__isCurrentVariantTrainerCollection),
+sub: false,
+run: false,
+rt: Boolean(isRetakeSession),
+an: Number(currentRetakeAttemptNumber) || (isRetakeSession ? 2 : 1),
+a: {}, p2: {}, s2: {}, l2: {}, att: {}, fa: {}, sol: {}, cpy: {}
+};
+if (resetCloudEntry.k) {
+flushCloudPortalProgressNow(false, resetCloudEntry);
+}
 savedAnswers = {};
 savedPart2Notes = {};
 part2Scores = {};
 part2ScoreLocked = {};
 taskAttempts = {};
+firstAttemptResults = {};
+taskCopyUnlocked = {};
+taskSolutionUnlocked = {};
 hasStartedSession = false;
 hasSavedProgressToResume = false;
 isSessionActivelyRunning = false;
@@ -1340,6 +1561,111 @@ hintEl.textContent = IS_FULL_EXAM_VARIANT
 if (btnLabel) btnLabel.textContent = IS_FULL_EXAM_VARIANT ? 'Начать экзамен' : 'Начать решение';
 }
 }
+function restoreCheckedTrainingTaskVisualsFromState() {
+if (IS_FULL_EXAM_VARIANT || isExamSubmitted || isViewingFromHistory) return;
+if (!Array.isArray(TASK_META) || TASK_META.length === 0) return;
+let anyRestoredSolutionOpen = false;
+TASK_META.forEach(function(meta, idx) {
+if (!meta) return;
+const card = document.getElementById('task-' + (idx + 1));
+const chip = document.getElementById('nav-chip-' + idx);
+const pill = document.getElementById('task-score-pill-' + idx);
+const st = document.getElementById('status-' + idx);
+const solBox = document.getElementById('sol-' + idx);
+if (!meta.isDetailed) {
+const attCount = Number(taskAttempts[idx]) || 0;
+const fa = firstAttemptResults && firstAttemptResults[idx];
+if (attCount <= 0 && !fa) return;
+const rawAns = savedAnswers[idx] != null ? String(savedAnswers[idx]) : ((fa && fa.userAnswer != null) ? String(fa.userAnswer) : '');
+const canEvalClient = Boolean(meta.expected || (typeof hasClientHashVerifier === 'function' && hasClientHashVerifier(meta)));
+const res = canEvalClient
+? evaluatePart1Task(meta, rawAns)
+: { points: Number(fa && fa.points) || 0, maxPts: Number(fa && fa.maxPts) || meta.maxPts, state: String((fa && fa.state) || 'wrong') };
+if (pill) pill.style.display = 'inline-block';
+if (card) {
+card.classList.remove('status-correct', 'status-partial', 'status-wrong');
+if (taskCopyUnlocked[idx]) card.classList.add('task-copy-unlocked');
+}
+if (chip) chip.classList.remove('answered', 'correct', 'partial', 'wrong');
+if (res.state === 'correct') {
+if (card) card.classList.add('status-correct');
+if (chip) {
+chip.classList.add('correct');
+chip.title = 'Задание №' + (idx + 1) + ' (Линия ' + meta.line + ') — Верно';
+}
+if (pill) {
+pill.textContent = '+' + res.points + ' / ' + meta.maxPts + ' б.';
+pill.style.background = '#d1fae5';
+pill.style.color = '#065f46';
+}
+if (st) st.innerHTML = '<span class="status-correct-inline-pill">✓ Верно (+' + res.points + ' б.)</span>';
+} else {
+const effAttempts = attCount > 0 ? attCount : 1;
+if (effAttempts < 2) {
+if (res.state === 'partial') {
+if (card) card.classList.add('status-partial');
+if (chip) chip.classList.add('partial');
+if (pill) {
+pill.textContent = '+1 / 2 б.';
+pill.style.background = '#fef3c7';
+pill.style.color = '#92400e';
+}
+if (st) st.innerHTML = '<span style="color:#d97706;font-weight:800;">◐ Частично верно (+1 из 2 б.) · Попробуйте ещё раз или нажмите «Ответ и разбор»</span>';
+} else {
+if (card) card.classList.add('status-wrong');
+if (chip) chip.classList.add('wrong');
+if (pill) {
+pill.textContent = '0 / ' + meta.maxPts + ' б.';
+pill.style.background = '#fee2e2';
+pill.style.color = '#991b1b';
+}
+if (st) st.innerHTML = '<span style="color:#dc2626;font-weight:800;">✕ Неверно · Попробуйте ещё раз или нажмите «Ответ и разбор»</span>';
+}
+} else {
+anyRestoredSolutionOpen = true;
+if (solBox) solBox.style.display = 'block';
+if (res.state === 'partial') {
+if (card) card.classList.add('status-partial');
+if (chip) chip.classList.add('partial');
+if (pill) {
+pill.textContent = '+1 / 2 б.';
+pill.style.background = '#fef3c7';
+pill.style.color = '#92400e';
+}
+if (st) {
+st.innerHTML = meta.expected
+? '<span style="color:#d97706;font-weight:800;">◐ Частично верно: +1 из 2 б. (ответ: ' + escapeHtml(meta.expected) + '). Решение открыто ниже ↓</span>'
+: '<span style="color:#d97706;font-weight:800;">◐ Частично верно: +1 из 2 б. · Нажмите «Ответ и разбор»</span>';
+}
+} else {
+if (card) card.classList.add('status-wrong');
+if (chip) chip.classList.add('wrong');
+if (pill) {
+pill.textContent = '0 / ' + meta.maxPts + ' б.';
+pill.style.background = '#fee2e2';
+pill.style.color = '#991b1b';
+}
+if (st) {
+st.innerHTML = meta.expected
+? '<span style="color:#dc2626;font-weight:800;">✕ Неверно (правильный ответ: ' + escapeHtml(meta.expected) + '). Решение открыто ниже ↓</span>'
+: '<span style="color:#dc2626;font-weight:800;">✕ Неверно · Нажмите «Ответ и разбор»</span>';
+}
+}
+}
+}
+} else if (part2ScoreLocked[idx] && typeof part2Scores[idx] === 'number') {
+anyRestoredSolutionOpen = true;
+const selfBar = document.getElementById('p2-self-check-' + idx);
+if (selfBar) selfBar.style.display = 'block';
+if (solBox) solBox.style.display = 'block';
+setPart2Score(idx, part2Scores[idx], true);
+}
+});
+if (anyRestoredSolutionOpen) {
+hydrateSolutionsForCurrentTasks(currentMatchedTasks);
+}
+syncTaskSolutionButtonsVisibility();
+}
 function loadSavedState(preserveActiveTimer) {
 try {
 if (isViewingFromHistory || isExamSubmitted) return;
@@ -1387,6 +1713,10 @@ part2ScoreLocked = Object.assign({}, parsed.part2ScoreLocked || {}, part2ScoreLo
 taskAttempts = Object.assign({}, parsed.taskAttempts || {}, taskAttempts || {});
 taskCopyUnlocked = Object.assign({}, parsed.taskCopyUnlocked || {}, taskCopyUnlocked || {});
 taskSolutionUnlocked = Object.assign({}, parsed.taskSolutionUnlocked || {}, taskSolutionUnlocked || {});
+if (parsed.firstAttemptResults && typeof parsed.firstAttemptResults === 'object') {
+firstAttemptResults = Object.assign({}, parsed.firstAttemptResults, firstAttemptResults || {});
+saveFirstAttempts();
+}
 if (typeof parsed.isRetakeSession === 'boolean') {
 isRetakeSession = parsed.isRetakeSession;
 }
@@ -1398,7 +1728,9 @@ const timerSrc = (activeSnapMatchesCurrent && hasTimedSessionData(activeSnap) &&
 ? activeSnap
 : parsed;
 const hasAnySavedAns = Object.keys(savedAnswers || {}).some(function(k) { return String(savedAnswers[k] || '').trim() !== ''; }) ||
-Object.keys(savedPart2Notes || {}).some(function(k) { return String(savedPart2Notes[k] || '').trim() !== ''; });
+Object.keys(savedPart2Notes || {}).some(function(k) { return String(savedPart2Notes[k] || '').trim() !== ''; }) ||
+Object.keys(taskAttempts || {}).some(function(k) { return Number(taskAttempts[k]) > 0; }) ||
+Object.keys(part2ScoreLocked || {}).some(function(k) { return Boolean(part2ScoreLocked[k]); });
 const hasTimedProgress = IS_FULL_EXAM_VARIANT && hasTimedSessionData(timerSrc);
 if (typeof timerSrc.initialDurationSeconds === 'number' && timerSrc.initialDurationSeconds > 0) {
 initialDurationSeconds = timerSrc.initialDurationSeconds;
@@ -1448,12 +1780,15 @@ syncTaskSolutionButtonsVisibility();
 if (!IS_FULL_EXAM_VARIANT && Object.keys(taskSolutionUnlocked).some(function(k) { return Boolean(taskSolutionUnlocked[k]); })) {
 hydrateSolutionsForCurrentTasks(currentMatchedTasks);
 Object.keys(taskSolutionUnlocked).forEach(function(k) {
-if (taskSolutionUnlocked[k]) {
+const effAttK = Number(taskAttempts[k]) || 0;
+const faK = firstAttemptResults && firstAttemptResults[k];
+if (taskSolutionUnlocked[k] && (part2ScoreLocked[k] || (effAttK >= 2 && !(faK && faK.state === 'correct')))) {
 const sb = document.getElementById('sol-' + k);
 if (sb) sb.style.display = 'block';
 }
 });
 }
+restoreCheckedTrainingTaskVisualsFromState();
 const timerDisplay = document.getElementById('exam-timer-display');
 const miniTimerDisplay = document.getElementById('mini-timer-display');
 if (IS_FULL_EXAM_VARIANT) {
@@ -1490,6 +1825,7 @@ savedPart2Notes,
 part2Scores,
 part2ScoreLocked,
 taskAttempts,
+firstAttemptResults,
 taskCopyUnlocked,
 taskSolutionUnlocked,
 isRetakeSession,
@@ -1520,6 +1856,11 @@ updatedAt: nowTs
 }));
 }
 persistActiveExamInProgress();
+if (!window.__fipiTimerTickingSave) {
+scheduleCloudPortalProgressPush(750);
+} else if (!window.__fipiCloudProgPushTimer && (Date.now() - (window.__fipiLastCloudProgPushTs || 0)) >= 9000) {
+scheduleCloudPortalProgressPush(200);
+}
 } catch (e) {}
 }
 function ensureTrainingActiveSessionStarted() {
@@ -1689,6 +2030,7 @@ clearInterval(timerInterval);
 timerInterval = null;
 }
 persistState();
+flushCloudPortalProgressNow(false);
 enableActiveExamProtection();
 applyPracticeOrExamModeUI();
 updateLockClass();
@@ -1704,9 +2046,15 @@ const miniSubmitBtn = document.getElementById('mini-submit-btn');
 if (submitBtn) submitBtn.style.display = 'inline-flex';
 if (miniSubmitBtn) miniSubmitBtn.style.display = 'inline-flex';
 document.querySelectorAll('.solution-box').forEach((el, i) => {
-if (!taskSolutionUnlocked[i]) el.style.display = 'none';
+const effAttS = Number(taskAttempts[i]) || 0;
+const faS = firstAttemptResults && firstAttemptResults[i];
+const keepOpenS = Boolean(taskSolutionUnlocked[i] && (part2ScoreLocked[i] || (effAttS >= 2 && !(faS && faS.state === 'correct'))));
+if (!keepOpenS) el.style.display = 'none';
 });
-document.querySelectorAll('.p2-self-check-bar').forEach(el => { el.style.display = 'none'; });
+document.querySelectorAll('.p2-self-check-bar').forEach((el, i) => {
+el.style.display = part2ScoreLocked[i] ? 'block' : 'none';
+});
+restoreCheckedTrainingTaskVisualsFromState();
 const resPanel = document.getElementById('exam-results-panel');
 if (resPanel) resPanel.style.display = 'none';
 return;
@@ -1747,6 +2095,7 @@ examEndTimeTimestamp = nowStartTs + remainingSeconds * 1000;
 examEndTimeTimestamp = examEndTimeTimestamp > 0 ? examEndTimeTimestamp : (nowStartTs + Math.max(0, remainingSeconds) * 1000);
 }
 persistState();
+flushCloudPortalProgressNow(false);
 enableActiveExamProtection();
 updateLockClass();
 updateCabinetExitLockUI();
@@ -2083,6 +2432,7 @@ st.innerHTML = meta.expected
 }
 }
 persistState();
+scheduleCloudPortalProgressPush(200);
 recalculateTotalExamScores(true);
 return res;
 }
@@ -2418,10 +2768,13 @@ return;
 window.__checkingSingleTaskInFlight[idx] = true;
 st.innerHTML = '<span style="color:#6366f1;font-weight:700;">Проверка ответа...</span>';
 const cleanT = stripAttemptSuffixFromVariantTitle(VARIANT_TITLE || '');
+const runSingleCheckAttempt = function(hasRetriedSession) {
+const latestSess = currentStudentSession || (typeof loadAuthenticatedStudentSession === 'function' ? loadAuthenticatedStudentSession() : null) || curSessCheck;
+const latestTok = latestSess && latestSess.sessionToken ? String(latestSess.sessionToken).trim() : curTokCheck;
 const singleTaskReqObj = {
 action: 'check_single_task',
 email: curEmCheck,
-sessionToken: curTokCheck,
+sessionToken: latestTok,
 fbTicketId: curFbTickCheck,
 tokenUuid: PERSONAL_TOKEN_ID || '',
 tokenId: PERSONAL_TOKEN_ID || '',
@@ -2433,12 +2786,30 @@ taskIndex: idx,
 userAnswer: rawTrimmed
 };
 const handleSingleTaskServerData = function(data) {
-window.__checkingSingleTaskInFlight[idx] = false;
 if (data && (data.sessionExpired || data.authenticated === false)) {
+const hasFbBridgeCheck = typeof getStudentFbSessionPass === 'function' && Boolean(getStudentFbSessionPass(curEmCheck));
+if (!hasRetriedSession && hasFbBridgeCheck && typeof ensureGasSessionTokenUpgraded === 'function') {
+ensureGasSessionTokenUpgraded(latestSess, true, 14000).then(function(upgTok) {
+if (upgTok && String(upgTok).indexOf('fb_') !== 0 && String(upgTok) !== latestTok) {
+runSingleCheckAttempt(true);
+return;
+}
+window.__checkingSingleTaskInFlight[idx] = false;
+clearStudentAuthSession();
+showStudentLoginGate('Сессия истекла или недействительна. Выполните вход заново.');
+}).catch(function() {
+window.__checkingSingleTaskInFlight[idx] = false;
+clearStudentAuthSession();
+showStudentLoginGate('Сессия истекла или недействительна. Выполните вход заново.');
+});
+return;
+}
+window.__checkingSingleTaskInFlight[idx] = false;
 clearStudentAuthSession();
 showStudentLoginGate('Сессия истекла или недействительна. Выполните вход заново.');
 return;
 }
+window.__checkingSingleTaskInFlight[idx] = false;
 if (data && data.ok) {
 const expAns = String(data.expectedAnswer || '').trim();
 const solS = data.solutionHtml != null ? String(data.solutionHtml) : '';
@@ -2480,7 +2851,7 @@ if (!settled && remaining <= 0) reject(new Error('single_check_failed'));
 const isValidSingleResp = function(d) {
 return Boolean(d && (d.ok || d.sessionExpired || d.authenticated === false));
 };
-if (PERSONAL_TOKEN_ID && typeof fetchPortalVariantTasksFromFirebase === 'function' && (curEmCheck || curFbTickCheck)) {
+if (!hasRetriedSession && PERSONAL_TOKEN_ID && typeof fetchPortalVariantTasksFromFirebase === 'function' && (curEmCheck || curFbTickCheck)) {
 remaining++;
 fetchPortalVariantTasksFromFirebase(curEmCheck, PERSONAL_TOKEN_ID, 'review', curFbTickCheck, 6500).then(function(fbRev) {
 if (fbRev && fbRev.ok && Array.isArray(fbRev.tasks) && fbRev.tasks.length > 0) {
@@ -2493,7 +2864,7 @@ return;
 doneFail();
 }).catch(doneFail);
 }
-if (typeof fbEnrichTasksFromTrainerRevPool === 'function') {
+if (!hasRetriedSession && typeof fbEnrichTasksFromTrainerRevPool === 'function') {
 remaining++;
 fbEnrichTasksFromTrainerRevPool([{ id: meta.id, fipiCode: meta.fipiCode }]).then(function(fbEn) {
 if (fbEn && fbEn.ok && fbEn.answersMap) {
@@ -2507,14 +2878,14 @@ return;
 doneFail();
 }).catch(doneFail);
 }
-if (GAS_WEB_APP_URL && curEmCheck && (curTokCheck || curFbTickCheck) && typeof fetchGasGetOrJsonpFallback === 'function') {
+if (GAS_WEB_APP_URL && curEmCheck && (latestTok || curFbTickCheck) && typeof fetchGasGetOrJsonpFallback === 'function') {
 remaining++;
 fetchGasGetOrJsonpFallback(singleTaskReqObj, 14000, isValidSingleResp).then(function(d) {
 if (isValidSingleResp(d)) doneOk(d);
 else doneFail();
 }).catch(doneFail);
 }
-if (GAS_WEB_APP_URL && curEmCheck && (curTokCheck || curFbTickCheck)) {
+if (GAS_WEB_APP_URL && curEmCheck && (latestTok || curFbTickCheck)) {
 remaining++;
 fetchJsonWithTimeout(GAS_WEB_APP_URL, {
 method: 'POST',
@@ -2534,6 +2905,8 @@ raceSingleCheck
 window.__checkingSingleTaskInFlight[idx] = false;
 st.innerHTML = '<span style="color:#dc2626;font-weight:700;">✕ Нет связи с сервером проверки. Повторите попытку.</span>';
 });
+};
+runSingleCheckAttempt(false);
 return;
 }
 const res = evaluatePart1Task(meta, rawTrimmed);
@@ -2709,6 +3082,7 @@ chip.title = 'Задание №' + (idx + 1) + ' (Линия ' + meta.line + ')
 }
 if (!isSilentInit) {
 persistState();
+scheduleCloudPortalProgressPush(200);
 if (isViewingFromHistory && currentHistoryRecordBeingViewed && meta) {
 try {
 currentHistoryRecordBeingViewed.part2Scores = Object.assign({}, part2Scores);
@@ -3020,6 +3394,10 @@ localStorage.setItem(FIRST_ATTEMPT_LOCK_KEY, '1');
 localStorage.removeItem(STORAGE_KEY);
 localStorage.removeItem(ACTIVE_SOLVING_VARIANT_STORAGE_KEY);
 } catch (e) {}
+const subTomb = buildSubmittedCloudTombstone();
+if (subTomb) {
+flushCloudPortalProgressNow(true, subTomb);
+}
 if (isRetakeSession && !window.__unlockedAnswersLoaded && typeof readCompletedVariantTasksFromRam === 'function') {
 try {
 const completedRamTasks = readCompletedVariantTasksFromRam(
@@ -4418,6 +4796,18 @@ PERSONAL_TOKEN_ID || '',
 (DECODED_URL_K && (DECODED_URL_K.v || DECODED_URL_K.id)) || '',
 effectiveTitle || VARIANT_TITLE
 );
+const repTomb = buildSubmittedCloudTombstone(
+PERSONAL_TOKEN_ID || '',
+effectiveTitle || VARIANT_TITLE,
+(DECODED_URL_K && (DECODED_URL_K.v || DECODED_URL_K.id)) || '',
+Boolean(isRetakeEffective),
+histRec.attemptNumber,
+Boolean(IS_FULL_EXAM_VARIANT),
+Boolean(isTrainerCollectionNow)
+);
+if (repTomb) {
+flushCloudPortalProgressNow(true, repTomb);
+}
 try {
 const submittedBaseTok = normalizeBaseTokenIdForMatch(PERSONAL_TOKEN_ID || '');
 const submittedEm = ((currentStudentSession && currentStudentSession.email) || INITIAL_RECIPIENT_EMAIL || '').trim().toLowerCase();
@@ -7960,18 +8350,57 @@ function hasSavedProgressForVariant(tokenUuid, variantTitle) {
 try {
 const key = getVariantSpecificStorageKey(tokenUuid, variantTitle);
 const raw = localStorage.getItem(key);
+let localData = null;
 if (raw) {
-const data = JSON.parse(raw);
-if (data && !data.submitted && !data.isSubmitted) {
-const ansObj = data.savedAnswers || data.answers || {};
-const notesObj = data.savedPart2Notes || data.part2Notes || {};
+try { localData = JSON.parse(raw); } catch (eLd) { localData = null; }
+}
+const cloudKey = getCanonicalCloudProgressKey(tokenUuid, variantTitle);
+const cloudEntry = (cloudKey && window.__fipiCloudProgressByKey && window.__fipiCloudProgressByKey[cloudKey])
+? window.__fipiCloudProgressByKey[cloudKey]
+: null;
+if (cloudEntry && typeof cloudEntry === 'object') {
+if (cloudEntry.sub === true) {
+const locRet = Boolean(localData && localData.isRetakeSession);
+const locAn = Number(localData && localData.currentRetakeAttemptNumber) || (locRet ? 2 : 1);
+const clAn = Number(cloudEntry.an) || (cloudEntry.rt ? 2 : 1);
+const isNewerRetakeDraft = Boolean(localData && !localData.submitted && !localData.isSubmitted && locRet && locAn > clAn && Number(localData.updatedAt || 0) > Number(cloudEntry.subAt || cloudEntry.u || 0));
+if (!isNewerRetakeDraft) return false;
+} else {
+if (cloudEntry.fe && cloudEntry.run && Number(cloudEntry.end) > 0 && Date.now() >= Number(cloudEntry.end)) {
+return false;
+}
+const clAns = cloudEntry.a || {};
+const clNotes = cloudEntry.p2 || {};
+const clAtt = cloudEntry.att || {};
+const clS2 = cloudEntry.s2 || {};
+const clHasData =
+Object.keys(clAns).some(function(k) { return String(clAns[k] || '').trim() !== ''; }) ||
+Object.keys(clNotes).some(function(k) { return String(clNotes[k] || '').trim() !== ''; }) ||
+Object.keys(clAtt).some(function(k) { return Number(clAtt[k]) > 0; }) ||
+Object.keys(clS2).some(function(k) { return typeof clS2[k] === 'number'; }) ||
+Boolean(cloudEntry.run && (!cloudEntry.fe || !cloudEntry.end || Number(cloudEntry.end) > Date.now()));
+if (clHasData) return true;
+}
+}
+if (localData && !localData.submitted && !localData.isSubmitted) {
+if (Number(localData.endTimeTimestamp) > 0 && Date.now() >= Number(localData.endTimeTimestamp)) {
+return false;
+}
+const ansObj = localData.savedAnswers || localData.answers || {};
+const notesObj = localData.savedPart2Notes || localData.part2Notes || {};
+const attObj = localData.taskAttempts || {};
+const lockObj = localData.part2ScoreLocked || {};
 const hasAns = Object.keys(ansObj).some(function(k) { return String(ansObj[k] || '').trim() !== ''; });
 const hasNotes = Object.keys(notesObj).some(function(k) { return String(notesObj[k] || '').trim() !== ''; });
-if (hasAns || hasNotes || hasTimedSessionData(data)) return true;
-}
+const hasChecked = Object.keys(attObj).some(function(k) { return Number(attObj[k]) > 0; }) ||
+Object.keys(lockObj).some(function(k) { return Boolean(lockObj[k]); });
+if (hasAns || hasNotes || hasChecked || hasTimedSessionData(localData)) return true;
 }
 const activeSnap = readValidActiveExamInProgress();
 if (activeSnap && !activeSnap.isSubmitted && isVariantMatchedByTokenOrTitle(tokenUuid, variantTitle, activeSnap.tokenUuid, activeSnap.variantTitle)) {
+if (Number(activeSnap.endTimeTimestamp) > 0 && Date.now() >= Number(activeSnap.endTimeTimestamp)) {
+return false;
+}
 return true;
 }
 return false;
@@ -8988,13 +9417,14 @@ return fetchVariantTasksShared(Object.assign({}, o, { __skipFirebaseMirror: true
 if (!isPrefetch) inflightMap[dedupeKey] = fbTasksPromise;
 return fbTasksPromise;
 }
-if (String(sess.sessionToken || '').indexOf('fb_') === 0 && !fbTicketIdForTasks && typeof ensureGasSessionTokenUpgraded === 'function') {
+const hasSavedFbPassForUpgrade = typeof getStudentFbSessionPass === 'function' && Boolean(getStudentFbSessionPass(sess.email));
+if (String(sess.sessionToken || '').indexOf('fb_') === 0 && !o.__gasPreUpgraded && (!fbTicketIdForTasks || hasSavedFbPassForUpgrade) && typeof ensureGasSessionTokenUpgraded === 'function') {
 const upgPromise = ensureGasSessionTokenUpgraded(sess, false, 14000).then(function(upgTok) {
 delete inflightMap[dedupeKey];
 if (upgTok && String(upgTok).indexOf('fb_') !== 0) {
 sess.sessionToken = String(upgTok);
 }
-return fetchVariantTasksShared(Object.assign({}, o, { __skipFirebaseMirror: true }));
+return fetchVariantTasksShared(Object.assign({}, o, { __skipFirebaseMirror: true, __gasPreUpgraded: true }));
 });
 if (!isPrefetch) inflightMap[dedupeKey] = upgPromise;
 return upgPromise;
@@ -9369,9 +9799,22 @@ const applyResolvedVariantTasks = function(data) {
 if (!isPrefetch) delete inflightMap[dedupeKey];
 if (data && (data.sessionExpired || data.authenticated === false)) {
 const hasFbBridge = typeof getStudentFbSessionPass === 'function' && Boolean(getStudentFbSessionPass(sess.email));
-if (hasFbBridge && typeof ensureGasSessionTokenUpgraded === 'function') {
-ensureGasSessionTokenUpgraded(sess, true, 14000);
-return { ok: false, tasks: [], sessionExpired: false, error: '⏳ Обновляем подключение к серверу заданий, нажмите «Открыть» ещё раз через секунду.' };
+if (!o.__gasSessionRetried && hasFbBridge && typeof ensureGasSessionTokenUpgraded === 'function') {
+return ensureGasSessionTokenUpgraded(sess, true, 14000).then(function(upgTok) {
+const latestSess = loadAuthenticatedStudentSession() || currentStudentSession || sess;
+const nextTok = String((upgTok && String(upgTok).indexOf('fb_') !== 0) ? upgTok : ((latestSess && latestSess.sessionToken) || '')).trim();
+if (nextTok && nextTok.indexOf('fb_') !== 0) {
+sess.sessionToken = nextTok;
+return fetchVariantTasksShared(Object.assign({}, o, {
+__skipFirebaseMirror: true,
+__gasPreUpgraded: true,
+__gasSessionRetried: true
+}));
+}
+return { ok: false, tasks: [], sessionExpired: true, error: String(data.error || '') };
+}).catch(function() {
+return { ok: false, tasks: [], sessionExpired: true, error: String(data.error || '') };
+});
 }
 return { ok: false, tasks: [], sessionExpired: true, error: String(data.error || '') };
 }
@@ -10197,14 +10640,28 @@ loadStudentTrainerVariants();
 let assignChanged = false;
 let trainerChanged = false;
 histRecords.forEach(function(rec) {
-if (!rec || rec.isRetake) return;
+if (!rec) return;
+const recTok = rec.personalTokenId || rec.tokenUuid || rec.tokenId;
+if (!rec.isRetake && typeof clearLocalDraftForVariant === 'function') {
+const draftSk = getVariantSpecificStorageKey(recTok, rec.variantTitle);
+try {
+const rawDraft = localStorage.getItem(draftSk);
+const parsedDraft = rawDraft ? JSON.parse(rawDraft) : null;
+if (!parsedDraft || !parsedDraft.isRetakeSession) {
+clearLocalDraftForVariant(recTok, rec.variantTitle);
+}
+} catch (eClrH) {
+clearLocalDraftForVariant(recTok, rec.variantTitle);
+}
+}
+if (rec.isRetake) return;
 const recEm = String(rec.recipientEmail || '').trim().toLowerCase();
-markVariantCompletedPersisted(rec.personalTokenId || rec.tokenUuid || rec.tokenId, rec.variantId, rec.variantTitle);
+markVariantCompletedPersisted(recTok, rec.variantId, rec.variantTitle);
 studentAssignedVariants.forEach(function(av) {
 if (!av || av.hasCompleted) return;
 const avEm = String(av.recipientEmail || '').trim().toLowerCase();
 if (recEm && avEm && recEm !== avEm) return;
-if (isVariantMatchedByTokenOrTitle(av.tokenUuid || av.tokenId, av.variantTitle, rec.personalTokenId || rec.tokenUuid || rec.tokenId, rec.variantTitle, av.variantId || av.id, rec.variantId, av.taskIds, rec.taskIds, av.assignedAt || av.createdAt, rec.submittedAt || rec.createdAt)) {
+if (isVariantMatchedByTokenOrTitle(av.tokenUuid || av.tokenId, av.variantTitle, recTok, rec.variantTitle, av.variantId || av.id, rec.variantId, av.taskIds, rec.taskIds, av.assignedAt || av.createdAt, rec.submittedAt || rec.createdAt)) {
 av.hasCompleted = true;
 av.isCompletedFirstAttempt = true;
 assignChanged = true;
@@ -10214,7 +10671,7 @@ studentTrainerVariants.forEach(function(tv) {
 if (!tv || tv.hasCompleted) return;
 const tvEm = String(tv.recipientEmail || '').trim().toLowerCase();
 if (recEm && tvEm && recEm !== tvEm) return;
-if (isVariantMatchedByTokenOrTitle(tv.tokenUuid || tv.tokenId, tv.variantTitle, rec.personalTokenId || rec.tokenUuid || rec.tokenId, rec.variantTitle, tv.variantId || tv.id, rec.variantId, tv.taskIds, rec.taskIds, tv.assignedAt || tv.createdAt, rec.submittedAt || rec.createdAt)) {
+if (isVariantMatchedByTokenOrTitle(tv.tokenUuid || tv.tokenId, tv.variantTitle, recTok, rec.variantTitle, tv.variantId || tv.id, rec.variantId, tv.taskIds, rec.taskIds, tv.assignedAt || tv.createdAt, rec.submittedAt || rec.createdAt)) {
 tv.hasCompleted = true;
 tv.isCompletedFirstAttempt = true;
 trainerChanged = true;
@@ -10223,6 +10680,395 @@ trainerChanged = true;
 });
 if (assignChanged) saveStudentAssignedVariants();
 if (trainerChanged) saveStudentTrainerVariants();
+}
+function finalizeExpiredCloudExamEntry(email, entry) {
+try {
+if (!entry || typeof entry !== 'object') return Promise.resolve(false);
+const cleanEm = String(email || getActiveProgressSessionEmail() || '').trim().toLowerCase();
+if (!cleanEm) return Promise.resolve(false);
+const fKey = entry.k || getCanonicalCloudProgressKey(entry.tok, entry.ttl);
+if (!fKey) return Promise.resolve(false);
+window.__fipiFinalizingExpiredKeys = window.__fipiFinalizingExpiredKeys || Object.create(null);
+if (window.__fipiFinalizingExpiredKeys[fKey]) return Promise.resolve(false);
+window.__fipiFinalizingExpiredKeys[fKey] = true;
+const doneRelease = function(res) {
+delete window.__fipiFinalizingExpiredKeys[fKey];
+return res;
+};
+loadStudentHistory();
+loadStudentAssignedVariants();
+loadStudentTrainerVariants();
+const entryAn = Number(entry.an) || (entry.rt ? 2 : 1);
+const entryIsRetake = Boolean(entry.rt || entryAn > 1);
+if (!entryIsRetake) {
+const alreadyHist = (studentHistoryRecords || []).find(function(h) {
+if (!h || h.isRetake) return false;
+const hEm = String(h.recipientEmail || '').trim().toLowerCase();
+if (hEm && hEm !== cleanEm) return false;
+return isVariantMatchedByTokenOrTitle(h.personalTokenId || h.tokenUuid || h.tokenId, h.variantTitle, entry.tok, entry.ttl, h.variantId, entry.vid, h.taskIds, entry.tids, h.submittedAt || h.createdAt, '');
+});
+if (alreadyHist) {
+clearLocalDraftForVariant(entry.tok, entry.ttl);
+const doneTomb = buildSubmittedCloudTombstone(entry.tok, entry.ttl, entry.vid, false, 1, true, Boolean(entry.tr));
+if (doneTomb) {
+window.__fipiCloudProgressByKey[fKey] = doneTomb;
+if (typeof savePortalProgressEntryToFirebase === 'function') {
+savePortalProgressEntryToFirebase(cleanEm, doneTomb).catch(function() {});
+}
+}
+return Promise.resolve(doneRelease(false));
+}
+}
+const matchedAssign = studentAssignedVariants.find(function(av) {
+return av && isVariantMatchedByTokenOrTitle(av.tokenUuid || av.tokenId, av.variantTitle, entry.tok, entry.ttl, av.variantId || av.id, entry.vid, av.taskIds, entry.tids);
+}) || null;
+const matchedTrainer = studentTrainerVariants.find(function(tv) {
+return tv && isVariantMatchedByTokenOrTitle(tv.tokenUuid || tv.tokenId, tv.variantTitle, entry.tok, entry.ttl, tv.variantId || tv.id, entry.vid, tv.taskIds, entry.tids);
+}) || null;
+const matchedItem = matchedAssign || matchedTrainer;
+const effTitle = String(entry.ttl || (matchedItem && matchedItem.variantTitle) || 'Вариант по химии').trim();
+const effTok = String(entry.tok || (matchedItem && (matchedItem.tokenUuid || matchedItem.tokenId)) || '').trim();
+const effVid = String(entry.vid || (matchedItem && (matchedItem.variantId || matchedItem.id)) || '').trim();
+const effTids = String(entry.tids || (matchedItem && matchedItem.taskIds) || '').trim();
+const isTrainerNow = Boolean(entry.tr || matchedTrainer || (matchedItem && matchedItem.isTrainerCollection) || /^tr_/i.test(effTok));
+const resolveTasksPromise = (function() {
+const seedTasks = (matchedItem && Array.isArray(matchedItem.tasks) && matchedItem.tasks.length > 0 && matchedItem.tasks[0] && matchedItem.tasks[0].answer)
+? matchedItem.tasks
+: ((typeof readCompletedVariantTasksFromRam === 'function' ? readCompletedVariantTasksFromRam(effTok, effVid, effTitle) : []) || []);
+if (Array.isArray(seedTasks) && seedTasks.length > 0) {
+return Promise.resolve(seedTasks);
+}
+if (effTok && typeof fetchPortalVariantTasksFromFirebase === 'function') {
+return fetchPortalVariantTasksFromFirebase(cleanEm, effTok, 'review', '', 6500).then(function(fbRev) {
+if (fbRev && fbRev.ok && Array.isArray(fbRev.tasks) && fbRev.tasks.length > 0) {
+return fbRev.tasks;
+}
+return fetchVariantTasksShared({
+tokenUuid: effTok,
+variantId: effVid,
+variantTitle: effTitle,
+taskIds: effTids,
+forActiveSolving: false,
+includeSolutions: true,
+__skipFirebaseMirror: true,
+timeoutMs: 18000
+}).then(function(gRes) {
+return (gRes && gRes.ok && Array.isArray(gRes.tasks)) ? gRes.tasks : [];
+});
+}).catch(function() { return []; });
+}
+return Promise.resolve((matchedItem && Array.isArray(matchedItem.tasks)) ? matchedItem.tasks : []);
+})();
+return resolveTasksPromise.then(function(rawTasks) {
+let resolvedTasks = Array.isArray(rawTasks) && rawTasks.length > 0
+? rawTasks
+: ((matchedItem && Array.isArray(matchedItem.tasks)) ? matchedItem.tasks : []);
+const enrichPromise = (resolvedTasks.length > 0 && typeof fbEnrichTasksFromTrainerRevPool === 'function')
+? fbEnrichTasksFromTrainerRevPool(resolvedTasks.map(function(t) { return { id: t.id, fipiCode: t.fipiCode }; })).catch(function() { return null; })
+: Promise.resolve(null);
+return enrichPromise.then(function(enRes) {
+if (enRes && enRes.ok && enRes.answersMap) {
+resolvedTasks.forEach(function(t) {
+if (!t) return;
+if (!t.answer) {
+t.answer = enRes.answersMap[t.id] || (t.fipiCode && enRes.answersMap[t.fipiCode]) || '';
+}
+if (!t.solutionHtml && enRes.solutionsMap) {
+t.solutionHtml = enRes.solutionsMap[t.id] || (t.fipiCode && enRes.solutionsMap[t.fipiCode]) || '';
+}
+});
+}
+const ansObj = (entry.a && typeof entry.a === 'object') ? entry.a : {};
+const p2NotesObj = (entry.p2 && typeof entry.p2 === 'object') ? entry.p2 : {};
+const p2ScoresObj = (entry.s2 && typeof entry.s2 === 'object') ? entry.s2 : {};
+const p2LockedObj = (entry.l2 && typeof entry.l2 === 'object') ? entry.l2 : {};
+let p1Earned = 0;
+let p2Earned = 0;
+let p1Max = 0;
+let p2Max = 0;
+const tasksBreakdown = (resolvedTasks.length > 0
+? resolvedTasks
+: (effTids ? effTids.split(',').filter(Boolean).map(function(id, i) { return { id: id, line: i + 1 }; }) : []))
+.map(function(t, idx) {
+const ln = Number(t && t.line) || 1;
+const isDet = ln >= 29;
+const maxPts = Number(t && (t.maxPoints || t.maxPts)) || (isDet ? (ln === 34 ? 4 : ln === 32 ? 5 : ln === 31 ? 4 : ln === 33 ? 3 : 2) : ([6,7,8,14,15,22,23,24].indexOf(ln) !== -1 ? 2 : 1));
+if (!isDet) {
+p1Max += maxPts;
+const rawAns = ansObj[idx] != null ? String(ansObj[idx]).trim() : '';
+const vs = t && (t.vs || t.verifySalt) ? String(t.vs || t.verifySalt) : '';
+const vh = t && (Array.isArray(t.vh) ? t.vh : (Array.isArray(t.verifyHashes) ? t.verifyHashes : null));
+const vp = t && (Array.isArray(t.vp) ? t.vp : (Array.isArray(t.verifyPartial) ? t.verifyPartial : null));
+const metaMock = {
+id: (t && t.id) || '',
+line: ln,
+fipiCode: (t && t.fipiCode) || '',
+isDetailed: false,
+maxPts: maxPts,
+expected: String((t && t.answer) || '').trim(),
+vs: vs,
+vh: vh,
+vp: vp,
+orderIndependent: [1,3,4,11,12,13,18].indexOf(ln) !== -1 || (ln === 17 && !/установите\s+соответстви/i.test(String((t && (t.html || t.text)) || ''))),
+partialCreditMatching: [6,7,8,14,15,22,23,24].indexOf(ln) !== -1 && maxPts === 2
+};
+const ev = evaluatePart1Task(metaMock, rawAns);
+p1Earned += ev.points;
+return {
+num: idx + 1,
+taskId: (t && t.id) || '',
+line: ln,
+fipiCode: (t && t.fipiCode) || '',
+isPart2: false,
+earnedPts: ev.points,
+maxPts: maxPts,
+state: ev.state,
+userAnswer: rawAns,
+expectedAnswer: metaMock.expected || ''
+};
+}
+p2Max += maxPts;
+const noteVal = p2NotesObj[idx] != null ? String(p2NotesObj[idx]).trim() : '';
+const p2Pts = typeof p2ScoresObj[idx] === 'number' ? Number(p2ScoresObj[idx]) : 0;
+const p2Graded = Boolean(p2LockedObj[idx] || typeof p2ScoresObj[idx] === 'number');
+p2Earned += p2Pts;
+return {
+num: idx + 1,
+taskId: (t && t.id) || '',
+line: ln,
+fipiCode: (t && t.fipiCode) || '',
+isPart2: true,
+earnedPts: p2Pts,
+maxPts: maxPts,
+part2Locked: p2Graded,
+state: !p2Graded ? 'empty' : (p2Pts === maxPts ? 'correct' : (p2Pts > 0 ? 'partial' : 'wrong')),
+userAnswer: noteVal ? noteVal.slice(0, 350) : '',
+expectedAnswer: 'Часть 2 (макс. ' + maxPts + ' б.)'
+};
+});
+const totalMaxPrimary = (p1Max + p2Max) || 56;
+const totalPrimary = p1Earned + p2Earned;
+const secondaryScore = convertPrimaryToSecondary(totalPrimary, totalMaxPrimary);
+const percentComplete = totalMaxPrimary > 0 ? Math.round((totalPrimary / totalMaxPrimary) * 100) : 0;
+const submittedMs = Math.min(Date.now(), Math.max(Number(entry.end) || Date.now(), Number(entry.u) || Date.now()));
+const submittedIso = new Date(submittedMs).toISOString();
+const spentSec = Math.max(1, Number(entry.idur) || 12600);
+const cleanSlug = effTok.replace(/[^a-zA-Z0-9_-]/g, '');
+const subId = (entryIsRetake ? 'retake_exp_' : 'sub_exp_') + (cleanSlug ? (cleanSlug + '_') : '') + Math.floor(submittedMs);
+const sess = (typeof loadAuthenticatedStudentSession === 'function' ? loadAuthenticatedStudentSession() : null) || currentStudentSession;
+const stuName = String((sess && sess.studentName) || studentIdentity || INITIAL_STUDENT_NAME || cleanEm.split('@')[0] || 'Ученик');
+const histRec = {
+id: subId,
+personalTokenId: effTok,
+tokenUuid: effTok,
+tokenId: effTok,
+variantId: effVid,
+studentName: stuName,
+recipientEmail: cleanEm,
+variantTitle: effTitle,
+variantUrl: window.location.href,
+taskIds: effTids || resolvedTasks.map(function(t) { return (t && t.id) || ''; }).filter(Boolean).join(','),
+savedAnswers: Object.assign({}, ansObj),
+savedPart2Notes: Object.assign({}, p2NotesObj),
+part2Scores: Object.assign({}, p2ScoresObj),
+part2ScoreLocked: Object.assign({}, p2LockedObj),
+isFullExam: true,
+isRetake: entryIsRetake,
+attemptNumber: entryAn,
+isTrainerCollection: isTrainerNow,
+submittedAt: submittedIso,
+durationSpentSec: spentSec,
+secondaryScore: secondaryScore,
+primaryEarned: totalPrimary,
+primaryMax: totalMaxPrimary,
+part1Earned: p1Earned,
+part1Max: p1Max,
+part2Earned: p2Earned,
+part2Max: p2Max,
+percentComplete: percentComplete,
+tasksBreakdown: tasksBreakdown,
+autoFinishedOnTimerExpiry: true
+};
+clearLocalDraftForVariant(effTok, effTitle);
+if (!entryIsRetake) {
+try {
+const cKey = getVariantSpecificStorageKey(effTok, effTitle) + '_completed_record_v4';
+localStorage.setItem(cKey, JSON.stringify(histRec));
+} catch (eCk) {}
+if (typeof recordLocallySubmittedToken === 'function') recordLocallySubmittedToken(effTok);
+if (typeof markVariantCompletedPersisted === 'function') markVariantCompletedPersisted(effTok, effVid, effTitle);
+}
+saveStudentAttemptToHistory(histRec);
+const tombstone = buildSubmittedCloudTombstone(effTok, effTitle, effVid, entryIsRetake, entryAn, true, isTrainerNow);
+if (tombstone) {
+window.__fipiCloudProgressByKey[fKey] = tombstone;
+if (typeof savePortalProgressEntryToFirebase === 'function') {
+savePortalProgressEntryToFirebase(cleanEm, tombstone).catch(function() {});
+}
+}
+if (typeof syncStudentPortalToFirebaseFromClient === 'function') {
+const fbTick = typeof getStudentFbTicketId === 'function' ? String(getStudentFbTicketId(cleanEm) || '') : '';
+syncStudentPortalToFirebaseFromClient(cleanEm, {
+fbTicketId: fbTick,
+studentName: stuName,
+newHistoryRecord: histRec,
+markCompletedToken: (!entryIsRetake && effTok) ? effTok : '',
+firstAttemptScore: secondaryScore,
+firstAttemptPrimary: totalPrimary,
+firstAttemptMax: totalMaxPrimary
+}).catch(function() {});
+}
+if (typeof buildGasExamResultPayloadFromHistRec === 'function' && GAS_WEB_APP_URL) {
+const fbTick = typeof getStudentFbTicketId === 'function' ? String(getStudentFbTicketId(cleanEm) || '') : '';
+const sessTok = (sess && sess.sessionToken) || '';
+const gPayload = buildGasExamResultPayloadFromHistRec(histRec, cleanEm, sessTok, fbTick, stuName);
+if (typeof upsertCloudSyncOutboxItem === 'function') {
+upsertCloudSyncOutboxItem({
+key: 'hist_' + histRec.id,
+email: cleanEm,
+fbTicketId: fbTick,
+studentName: stuName,
+kind: 'history',
+histRec: histRec,
+markCompletedToken: (!entryIsRetake && effTok) ? effTok : '',
+firstAttemptScore: secondaryScore,
+firstAttemptPrimary: totalPrimary,
+firstAttemptMax: totalMaxPrimary,
+gasPayload: gPayload,
+fbDone: false,
+gasDone: false
+});
+if (typeof flushPendingCloudSyncOutbox === 'function') {
+void flushPendingCloudSyncOutbox(cleanEm);
+}
+}
+}
+const cabRoot = document.getElementById('student-cabinet-root');
+if (cabRoot && cabRoot.style.display !== 'none' && typeof renderStudentCabinetUI === 'function') {
+renderStudentCabinetUI();
+}
+return doneRelease(true);
+});
+}).catch(function() {
+return doneRelease(false);
+});
+} catch (eFinExp) {
+return Promise.resolve(false);
+}
+}
+function applyCloudPortalProgressMap(email, progressByKey) {
+try {
+if (!progressByKey || typeof progressByKey !== 'object') return;
+const cleanEm = String(email || getActiveProgressSessionEmail() || '').trim().toLowerCase();
+const curMap = window.__fipiCloudProgressByKey || Object.create(null);
+const mergedMap = (typeof fbMergePortalProgressMaps === 'function')
+? fbMergePortalProgressMaps(curMap, progressByKey)
+: Object.assign({}, curMap, progressByKey);
+window.__fipiCloudProgressByKey = mergedMap;
+const activeFgKey = (isSessionActivelyRunning && !isExamSubmitted && !isViewingFromHistory)
+? getCanonicalCloudProgressKey(PERSONAL_TOKEN_ID, VARIANT_TITLE)
+: '';
+loadStudentHistory();
+Object.keys(mergedMap).forEach(function(k) {
+const entry = mergedMap[k];
+if (!entry || typeof entry !== 'object') return;
+if (activeFgKey && k === activeFgKey && !entry.sub) return;
+const sk = getVariantSpecificStorageKey(entry.tok, entry.ttl);
+let localData = null;
+try {
+const rawLoc = localStorage.getItem(sk);
+if (rawLoc) localData = JSON.parse(rawLoc);
+} catch (eRl) { localData = null; }
+const entryAn = Number(entry.an) || (entry.rt ? 2 : 1);
+if (entry.sub === true) {
+const locRet = Boolean(localData && localData.isRetakeSession);
+const locAn = Number(localData && localData.currentRetakeAttemptNumber) || (locRet ? 2 : 1);
+const isNewerRetakeDraft = Boolean(localData && !localData.submitted && !localData.isSubmitted && locRet && locAn > entryAn && Number(localData.updatedAt || 0) > Number(entry.subAt || entry.u || 0));
+if (!isNewerRetakeDraft) {
+clearLocalDraftForVariant(entry.tok, entry.ttl);
+}
+if (!entry.rt && entryAn === 1) {
+if (typeof markVariantCompletedPersisted === 'function') {
+markVariantCompletedPersisted(entry.tok || '', entry.vid || '', entry.ttl || '');
+}
+if (typeof recordLocallySubmittedToken === 'function' && entry.tok) {
+recordLocallySubmittedToken(entry.tok);
+}
+}
+return;
+}
+if (entry.fe && entry.run && Number(entry.end) > 0 && Date.now() >= Number(entry.end)) {
+clearLocalDraftForVariant(entry.tok, entry.ttl);
+void finalizeExpiredCloudExamEntry(cleanEm, entry);
+return;
+}
+if (!entry.rt && entryAn === 1) {
+const isAlreadyDoneInHist = (studentHistoryRecords || []).some(function(h) {
+if (!h || h.isRetake) return false;
+const hEm = String(h.recipientEmail || '').trim().toLowerCase();
+if (cleanEm && hEm && hEm !== cleanEm) return false;
+return isVariantMatchedByTokenOrTitle(h.personalTokenId || h.tokenUuid || h.tokenId, h.variantTitle, entry.tok, entry.ttl, h.variantId, entry.vid, h.taskIds, entry.tids, h.submittedAt || h.createdAt, '');
+});
+if (isAlreadyDoneInHist) {
+clearLocalDraftForVariant(entry.tok, entry.ttl);
+return;
+}
+}
+const clTs = Number(entry.u) || 0;
+const locTs = localData ? (Number(localData.updatedAt) || 0) : 0;
+if (!localData || localData.submitted || localData.isSubmitted || clTs > locTs) {
+const initDur = entry.fe ? (Number(entry.idur) || 12600) : 0;
+const remSec = entry.fe
+? computeResumedRemainingSeconds({
+initialDurationSeconds: initDur,
+endTimeTimestamp: Number(entry.end) || 0,
+startedAt: Number(entry.st) || 0,
+remainingSeconds: Number(entry.rem) || 0,
+lastTickAt: clTs
+}, Date.now())
+: 0;
+const hasAnyEntryData = Boolean(
+entry.run ||
+Object.keys(entry.a || {}).length > 0 ||
+Object.keys(entry.p2 || {}).length > 0 ||
+Object.keys(entry.att || {}).length > 0 ||
+Object.keys(entry.s2 || {}).length > 0
+);
+const matState = {
+tokenUuid: entry.tok || '',
+variantTitle: entry.ttl || '',
+taskIds: entry.tids || '',
+savedAnswers: entry.a || {},
+savedPart2Notes: entry.p2 || {},
+part2Scores: entry.s2 || {},
+part2ScoreLocked: entry.l2 || {},
+taskAttempts: entry.att || {},
+firstAttemptResults: entry.fa || {},
+taskCopyUnlocked: entry.cpy || {},
+taskSolutionUnlocked: entry.sol || {},
+isRetakeSession: Boolean(entry.rt),
+currentRetakeAttemptNumber: entryAn,
+isTrainingModeOverride: !entry.fe,
+hasStartedSession: hasAnyEntryData,
+isSessionActivelyRunning: false,
+startedAt: Number(entry.st) || 0,
+initialDurationSeconds: initDur,
+remainingSeconds: remSec,
+elapsedSeconds: entry.fe ? Math.max(0, initDur - remSec) : 0,
+endTimeTimestamp: entry.fe ? (Number(entry.end) || 0) : 0,
+lastTickAt: clTs,
+timerMode: entry.tm || (entry.fe ? 'standard' : 'training'),
+updatedAt: clTs || Date.now()
+};
+try {
+localStorage.setItem(sk, JSON.stringify(matState));
+if (entry.fa && typeof entry.fa === 'object' && Object.keys(entry.fa).length > 0) {
+localStorage.setItem(sk + '_first_attempts_v4', JSON.stringify(entry.fa));
+}
+} catch (eWrMat) {}
+}
+});
+} catch (eApplyPr) {}
 }
 function mergeHistoryRecordsFromServer(serverHist, studentEmail) {
 if (!Array.isArray(serverHist) || serverHist.length === 0) return;
@@ -11444,18 +12290,17 @@ mergeHistoryRecordsFromServer(serverHist, sess.email);
 }
 if (!isIncrementalHistoryOnly) {
 const hasServerAssignsField = Array.isArray(data.assignedVariants) || Array.isArray(data.assignments);
-if (hasServerAssignsField) {
 const isFromFirebaseMirror = data.source === 'firebase_portal_mirror';
-const allowPruneMissing = !(isFromFirebaseMirror && gasAssignsAppliedInThisRun);
-mergeAssignedVariantsFromServer(serverAssigns, sess.email, serverCompletedTokens, allowPruneMissing);
+if (hasServerAssignsField && !(isFromFirebaseMirror && gasAssignsAppliedInThisRun)) {
+mergeAssignedVariantsFromServer(serverAssigns, sess.email, serverCompletedTokens, true);
 if (!isFromFirebaseMirror) {
 gasAssignsAppliedInThisRun = true;
 }
 }
-if (serverTrainer.length > 0) {
+if (serverTrainer.length > 0 && !(isFromFirebaseMirror && gasAssignsAppliedInThisRun)) {
 mergeTrainerVariantsFromServer(serverTrainer, sess.email, serverCompletedTokens);
 }
-if (data.source !== 'firebase_portal_mirror' && !(Number(data.totalHistory || 0) > serverHist.length)) {
+if (!isFromFirebaseMirror && !(Number(data.totalHistory || 0) > serverHist.length)) {
 reconcileVariantsAfterFullServerHistory(verifiedEm, serverHist);
 }
 }
@@ -11686,6 +12531,20 @@ const fbIncompleteSet = Object.create(null);
 const fbEmailClean = String(fbPortal.email || sess.email || '').trim().toLowerCase();
 if (typeof reconcileLocalProgressToFirebase === 'function') {
 reconcileLocalProgressToFirebase(fbPortal, fbEmailClean, savedFbTick, sess.sessionToken);
+}
+if (fbPortal.progressByKey && typeof fbPortal.progressByKey === 'object') {
+applyCloudPortalProgressMap(fbEmailClean, fbPortal.progressByKey);
+Object.keys(fbPortal.progressByKey).forEach(function(pk) {
+const pEnt = fbPortal.progressByKey[pk];
+if (pEnt && pEnt.sub === true && !pEnt.rt && (Number(pEnt.an) || 1) === 1) {
+[].concat(fbPortal.assignedVariants || [], fbPortal.trainerVariants || []).forEach(function(vIt) {
+if (vIt && isVariantMatchedByTokenOrTitle(vIt.tokenUuid || vIt.tokenId, vIt.variantTitle, pEnt.tok, pEnt.ttl, vIt.variantId || vIt.id, pEnt.vid, vIt.taskIds, pEnt.tids)) {
+vIt.hasCompleted = true;
+vIt.isCompletedFirstAttempt = true;
+}
+});
+}
+});
 }
 if (!window.__fipiFbFreshUncompletedByEmail) window.__fipiFbFreshUncompletedByEmail = Object.create(null);
 if (!window.__fipiFbHistoryCountByEmail) window.__fipiFbHistoryCountByEmail = Object.create(null);
@@ -12085,6 +12944,7 @@ return FB_REST_TARGETS;
 const FB_AUTH_PEPPER = "fipi_ege2027_auth_v1";
 const FB_PV_ACT_PEPPER = "fipi_ege2027_pv_act_v1";
 const FB_PV_REV_PEPPER = "fipi_ege2027_pv_rev_v1";
+const FB_PROG_PEPPER = "fipi_ege2027_prog_v1";
 function saveStudentFbSessionPass(email, password) {
 try {
 const cleanEmail = String(email || '').trim().toLowerCase();
@@ -12335,6 +13195,183 @@ return [aliased, clean];
 }
 return [clean];
 }
+function fbComputePortalProgressDocId(ticketId) {
+const cleanTick = String(ticketId || '').trim().toLowerCase();
+if (!/^[0-9a-f]{64}$/.test(cleanTick)) return '';
+return fbSha256HexSync(FB_PROG_PEPPER + '|' + cleanTick);
+}
+function fbNormProgTitle(rawTitle) {
+const cleaned = String(rawTitle || '')
+.replace(/^(?:🛠|📁|🔍|🎯|🔥)\s*/u, '')
+.replace(/\s*(?:[•·—–-]|,)?\s*(?:\(\s*)?Попытка\s*№?\s*\d+\s*\)?\s*$/i, '')
+.replace(/\s*\(\s*\d+\s*зад\.\s*\)\s*$/i, '')
+.replace(/\s+/g, ' ')
+.trim();
+const tm = cleaned.match(/^(?:Сборник\s*[•·]\s*)?Вариант\s*(?:№|#)?\s*(\d+)(.*)$/i);
+if (tm && (/^Сборник\s*[•·]/i.test(cleaned) || /#\d+/.test(cleaned))) {
+return ('вариант #' + tm[1] + (tm[2] || '')).toLowerCase().trim();
+}
+const s = cleaned.toLowerCase();
+if (/^конструктор\s+варианта$/i.test(s) || s === 'тренировочный вариант №1') {
+return 'тренировочный вариант №1';
+}
+return s;
+}
+function fbComputePortalProgressKey(tokenUuid, variantTitle) {
+const normTok = String(tokenUuid || '').trim().split('__retry_')[0].replace(/[^a-zA-Z0-9_-]/g, '');
+if (normTok) return 'tok:' + normTok;
+const normTtl = fbNormProgTitle(variantTitle);
+return normTtl ? ('ttl:' + normTtl) : '';
+}
+function fbMergePortalProgressMaps(baseMap, incomingMap, nowMs) {
+const now = Number(nowMs) || Date.now();
+const maxTombstoneAgeMs = 45 * 24 * 60 * 60 * 1000;
+const merged = {};
+const isFreshEntry = function(entry) {
+if (!entry || typeof entry !== 'object') return false;
+if (entry.sub === true && Number(entry.subAt) > 0 && now - Number(entry.subAt) > maxTombstoneAgeMs) {
+return false;
+}
+return true;
+};
+const pickNewerEntry = function(prev, next) {
+if (!isFreshEntry(prev)) return isFreshEntry(next) ? next : null;
+if (!isFreshEntry(next)) return prev;
+const anPrev = Number(prev.an) || (prev.rt ? 2 : 1);
+const anNext = Number(next.an) || (next.rt ? 2 : 1);
+if (anNext !== anPrev) {
+return anNext > anPrev ? next : prev;
+}
+const prevSub = Boolean(prev.sub);
+const nextSub = Boolean(next.sub);
+if (prevSub !== nextSub) {
+return nextSub ? next : prev;
+}
+if (prevSub && nextSub) {
+const tPrev = Math.max(Number(prev.subAt) || 0, Number(prev.u) || 0);
+const tNext = Math.max(Number(next.subAt) || 0, Number(next.u) || 0);
+return tNext >= tPrev ? next : prev;
+}
+const uPrev = Number(prev.u) || 0;
+const uNext = Number(next.u) || 0;
+if (uNext !== uPrev) {
+return uNext > uPrev ? next : prev;
+}
+const cntFields = function(r) {
+return Object.keys(r.a || {}).length + Object.keys(r.p2 || {}).length + Object.keys(r.s2 || {}).length + Object.keys(r.att || {}).length;
+};
+return cntFields(next) >= cntFields(prev) ? next : prev;
+};
+const ingest = function(src) {
+if (!src || typeof src !== 'object') return;
+Object.keys(src).forEach(function(k) {
+const ck = String(k || '').trim();
+const val = src[k];
+if (!ck || !isFreshEntry(val)) return;
+merged[ck] = merged[ck] ? pickNewerEntry(merged[ck], val) : val;
+});
+};
+ingest(baseMap);
+ingest(incomingMap);
+return merged;
+}
+async function fetchPortalProgressFromFirebase(email, ticketIdOpt, timeoutMs) {
+const cleanEmail = String(email || '').trim().toLowerCase();
+if (!FB_AUTH_REST_BASE || !FB_AUTH_API_KEY || !cleanEmail) return null;
+const ticketId = (/^[0-9a-f]{64}$/.test(String(ticketIdOpt || '').trim().toLowerCase()))
+? String(ticketIdOpt).trim().toLowerCase()
+: await resolveStudentFbTicketId(cleanEmail);
+const candidateTickets = resolveEffectivePortalTicketIds(ticketId);
+if (!candidateTickets.length) return null;
+const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+const tid = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (eA) {} }, Math.max(2000, Number(timeoutMs) || 3500)) : null;
+try {
+const targets = fbGetOrderedTargets();
+let resolvedTick = candidateTickets[0];
+let activeBase = (targets[0] && targets[0].base) || FB_AUTH_REST_BASE;
+let docJson = null;
+let saw404 = false;
+for (let tIdx = 0; tIdx < targets.length && !docJson; tIdx++) {
+const tgt = targets[tIdx];
+for (let i = 0; i < candidateTickets.length; i++) {
+const candId = candidateTickets[i];
+const progDocId = fbComputePortalProgressDocId(candId);
+if (!progDocId) continue;
+try {
+const url = fbBuildTargetUrl(tgt, 'portalVariants/' + progDocId);
+const resp = await fetch(url, {
+method: 'GET',
+cache: 'no-store',
+credentials: 'omit',
+referrerPolicy: 'no-referrer',
+signal: ctrl ? ctrl.signal : undefined
+});
+if (resp.status === 200) {
+const parsed = await resp.json().catch(function() { return null; });
+if (parsed && parsed.fields) {
+docJson = parsed;
+resolvedTick = candId;
+activeBase = tgt.base;
+try { if (typeof window !== 'undefined') window.__fipiFbActiveBase = tgt.base; } catch (eB) {}
+break;
+}
+} else if (resp.status === 404) {
+saw404 = true;
+activeBase = tgt.base;
+} else if (resp.status === 429) {
+break;
+}
+} catch (eC) {}
+}
+}
+if (tid) clearTimeout(tid);
+let parsedItems = {};
+let ownerUid = FB_DEFAULT_OWNER_UID;
+if (docJson && docJson.fields) {
+const pf = docJson.fields;
+if (pf.ownerUid && pf.ownerUid.stringValue) ownerUid = String(pf.ownerUid.stringValue);
+const rawStr = (pf.tasksJson && pf.tasksJson.stringValue) ? String(pf.tasksJson.stringValue) : '';
+if (rawStr) {
+try {
+const parsedObj = JSON.parse(rawStr);
+if (parsedObj && typeof parsedObj === 'object') {
+if (parsedObj.items && typeof parsedObj.items === 'object') {
+parsedItems = fbMergePortalProgressMaps(parsedObj.items, null);
+} else if (!Array.isArray(parsedObj)) {
+parsedItems = fbMergePortalProgressMaps(parsedObj, null);
+}
+}
+} catch (ePr) {}
+}
+} else if (!saw404) {
+return null;
+}
+const prevCache = (typeof window !== 'undefined' && window.__fipiFbCachedProgressByEmail && window.__fipiFbCachedProgressByEmail[cleanEmail])
+? window.__fipiFbCachedProgressByEmail[cleanEmail]
+: null;
+const mergedItems = fbMergePortalProgressMaps(prevCache ? prevCache.items : null, parsedItems);
+if (typeof window !== 'undefined') {
+window.__fipiFbCachedProgressByEmail = window.__fipiFbCachedProgressByEmail || {};
+window.__fipiFbCachedProgressByEmail[cleanEmail] = {
+ticketId: resolvedTick,
+progDocId: fbComputePortalProgressDocId(resolvedTick),
+base: activeBase,
+ownerUid: ownerUid,
+items: mergedItems
+};
+}
+return {
+ok: true,
+resolvedTicketId: resolvedTick,
+progDocId: fbComputePortalProgressDocId(resolvedTick),
+ownerUid: ownerUid,
+progressByKey: mergedItems
+};
+} catch (ePg) {
+if (tid) clearTimeout(tid);
+return null;
+}
+}
 async function fetchStudentPortalFromFirebase(email, ticketIdOpt, timeoutMs) {
 const cleanEmail = String(email || '').trim().toLowerCase();
 if (!FB_AUTH_REST_BASE || !FB_AUTH_API_KEY || !cleanEmail) return null;
@@ -12346,6 +13383,11 @@ if (!candidateTickets.length) return null;
 const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
 const tid = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (eA) {} }, Math.max(2500, Number(timeoutMs) || 6000)) : null;
 try {
+const parallelProgPromise = fetchPortalProgressFromFirebase(
+cleanEmail,
+candidateTickets[0],
+Math.min(3500, Math.max(2200, Number(timeoutMs) || 3500))
+).catch(function() { return null; });
 let docJson = null;
 let resolvedTicketId = '';
 const targets = fbGetOrderedTargets();
@@ -12486,6 +13528,16 @@ version: version
 };
 }
 } catch (eSnap) {}
+let progByKey = {};
+try {
+let progRes = await parallelProgPromise;
+if ((!progRes || !progRes.ok) && resolvedTicketId && resolvedTicketId !== candidateTickets[0]) {
+progRes = await fetchPortalProgressFromFirebase(cleanEmail, resolvedTicketId, 2500).catch(function() { return null; });
+}
+if (progRes && progRes.ok && progRes.progressByKey) {
+progByKey = progRes.progressByKey;
+}
+} catch (ePrFetch) {}
 return {
 ok: true,
 authenticated: true,
@@ -12497,6 +13549,10 @@ onboardingSeen: historyRecords.length > 0 || trainerVariants.length > 0 || assig
 assignedVariants: assignedVariants,
 trainerVariants: trainerVariants,
 historyRecords: historyRecords,
+progressByKey: progByKey,
+assignments: assignedVariants,
+history: historyRecords,
+results: historyRecords,
 version: version
 };
 } catch (eNet) {
@@ -13246,6 +14302,200 @@ body: payloadStr
 }).catch(function() {});
 return true;
 } catch (eKa) {
+return false;
+}
+}
+function fbFitProgressMapForBytes(progressMap, maxBytes) {
+let cur = fbMergePortalProgressMaps(progressMap, null);
+let js = JSON.stringify({ v: 1, items: cur });
+if (fbMeasureUtf8Bytes(js) <= maxBytes) return { map: cur, jsonStr: js };
+const tombKeys = Object.keys(cur).filter(function(k) { return cur[k] && cur[k].sub === true; });
+tombKeys.sort(function(a, b) {
+return (Number(cur[a].subAt || cur[a].u || 0)) - (Number(cur[b].subAt || cur[b].u || 0));
+});
+for (let i = 0; i < tombKeys.length && fbMeasureUtf8Bytes(js) > maxBytes; i++) {
+delete cur[tombKeys[i]];
+js = JSON.stringify({ v: 1, items: cur });
+}
+if (fbMeasureUtf8Bytes(js) > maxBytes) {
+const actKeys = Object.keys(cur).filter(function(k) { return cur[k] && !cur[k].sub; });
+actKeys.sort(function(a, b) { return (Number(cur[a].u || 0)) - (Number(cur[b].u || 0)); });
+for (let i = 0; i < actKeys.length - 1 && fbMeasureUtf8Bytes(js) > maxBytes; i++) {
+delete cur[actKeys[i]];
+js = JSON.stringify({ v: 1, items: cur });
+}
+}
+return { map: cur, jsonStr: js };
+}
+async function savePortalProgressEntryToFirebase(email, entryOrMap, opts) {
+const cleanEmail = String(email || '').trim().toLowerCase();
+if (!FB_AUTH_REST_BASE || !FB_AUTH_API_KEY || !cleanEmail || !entryOrMap) return false;
+const o = opts || {};
+try {
+let ticketId = (/^[0-9a-f]{64}$/.test(String(o.fbTicketId || '').trim().toLowerCase()))
+? String(o.fbTicketId).trim().toLowerCase()
+: await resolveStudentFbTicketId(cleanEmail);
+if (!ticketId) return false;
+const cachedProg = (typeof window !== 'undefined' && window.__fipiFbCachedProgressByEmail && window.__fipiFbCachedProgressByEmail[cleanEmail])
+? window.__fipiFbCachedProgressByEmail[cleanEmail]
+: null;
+if (cachedProg && cachedProg.ticketId) ticketId = cachedProg.ticketId;
+const candidateTickets = resolveEffectivePortalTicketIds(ticketId);
+let resolvedTick = candidateTickets[0] || ticketId;
+let progDocId = fbComputePortalProgressDocId(resolvedTick);
+if (!progDocId) return false;
+let ownerUid = (cachedProg && cachedProg.ownerUid) ? String(cachedProg.ownerUid) : FB_DEFAULT_OWNER_UID;
+let baseItems = (cachedProg && cachedProg.items) ? cachedProg.items : {};
+const targets = fbGetOrderedTargets();
+let activeTgt = (cachedProg && cachedProg.base)
+? (targets.find(function(t) { return t && t.base === cachedProg.base; }) || targets[0])
+: targets[0];
+if (!activeTgt || !activeTgt.base) return false;
+if (!o.keepalive) {
+for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+const tgt = targets[tIdx];
+let foundDoc = false;
+for (let i = 0; i < candidateTickets.length; i++) {
+const candTick = candidateTickets[i];
+const candDocId = fbComputePortalProgressDocId(candTick);
+if (!candDocId) continue;
+try {
+const url = fbBuildTargetUrl(tgt, 'portalVariants/' + candDocId);
+const resp = await fetch(url, { method: 'GET', cache: 'no-store', credentials: 'omit' });
+if (resp.status === 200) {
+const parsed = await resp.json().catch(function() { return null; });
+if (parsed && parsed.fields) {
+const pf = parsed.fields;
+if (pf.ownerUid && pf.ownerUid.stringValue) ownerUid = String(pf.ownerUid.stringValue);
+const rawStr = (pf.tasksJson && pf.tasksJson.stringValue) ? String(pf.tasksJson.stringValue) : '';
+if (rawStr) {
+try {
+const parsedObj = JSON.parse(rawStr);
+const srvItems = (parsedObj && parsedObj.items && typeof parsedObj.items === 'object') ? parsedObj.items : parsedObj;
+baseItems = fbMergePortalProgressMaps(baseItems, srvItems);
+} catch (ePj) {}
+}
+resolvedTick = candTick;
+progDocId = candDocId;
+activeTgt = tgt;
+foundDoc = true;
+break;
+}
+} else if (resp.status === 404) {
+resolvedTick = candTick;
+progDocId = candDocId;
+activeTgt = tgt;
+foundDoc = true;
+break;
+}
+} catch (eGetP) {}
+}
+if (foundDoc) break;
+}
+}
+const incomingMap = {};
+if (entryOrMap && typeof entryOrMap.k === 'string' && entryOrMap.k) {
+incomingMap[entryOrMap.k] = entryOrMap;
+} else if (entryOrMap && typeof entryOrMap === 'object') {
+Object.keys(entryOrMap).forEach(function(k) {
+if (entryOrMap[k] && typeof entryOrMap[k] === 'object') incomingMap[k] = entryOrMap[k];
+});
+}
+const mergedRaw = fbMergePortalProgressMaps(baseItems, incomingMap);
+const fitted = fbFitProgressMapForBytes(mergedRaw, o.keepalive ? 54000 : 800000);
+const projPath = activeTgt.base.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, '');
+const payloadObj = {
+writes: [{
+update: {
+name: projPath + '/portalVariants/' + progDocId,
+fields: {
+ownerUid: { stringValue: ownerUid || FB_DEFAULT_OWNER_UID },
+mode: { stringValue: 'active' },
+hasCompleted: { booleanValue: false },
+tasksJson: { stringValue: fitted.jsonStr }
+}
+},
+updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
+}]
+};
+const payloadStr = JSON.stringify(payloadObj);
+const useKeepalive = Boolean(o.keepalive) && fbMeasureUtf8Bytes(payloadStr) <= 62000;
+if (typeof window !== 'undefined') {
+window.__fipiFbCachedProgressByEmail = window.__fipiFbCachedProgressByEmail || {};
+window.__fipiFbCachedProgressByEmail[cleanEmail] = {
+ticketId: resolvedTick,
+progDocId: progDocId,
+base: activeTgt.base,
+ownerUid: ownerUid || FB_DEFAULT_OWNER_UID,
+items: fitted.map
+};
+}
+const commitUrl = activeTgt.base + ':commit' + (activeTgt.key ? ('?key=' + encodeURIComponent(activeTgt.key)) : '');
+const commitResp = await fetch(commitUrl, {
+method: 'POST',
+cache: 'no-store',
+credentials: 'omit',
+keepalive: useKeepalive,
+headers: { 'Content-Type': 'application/json' },
+body: payloadStr
+});
+return commitResp.status === 200;
+} catch (eSaveP) {
+return false;
+}
+}
+function savePortalProgressEntryToFirebaseKeepalive(email, entryOrMap, opts) {
+try {
+const cleanEmail = String(email || '').trim().toLowerCase();
+if (!FB_AUTH_REST_BASE || !cleanEmail || !entryOrMap) return false;
+const cachedProg = (typeof window !== 'undefined' && window.__fipiFbCachedProgressByEmail && window.__fipiFbCachedProgressByEmail[cleanEmail])
+? window.__fipiFbCachedProgressByEmail[cleanEmail]
+: null;
+if (!cachedProg || !cachedProg.ticketId || !cachedProg.progDocId) {
+savePortalProgressEntryToFirebase(cleanEmail, entryOrMap, Object.assign({}, opts || {}, { keepalive: true })).catch(function() {});
+return false;
+}
+const targets = fbGetOrderedTargets();
+const activeTgt = targets.find(function(t) { return t && t.base === cachedProg.base; }) || targets[0];
+if (!activeTgt || !activeTgt.base) return false;
+const incomingMap = {};
+if (entryOrMap && typeof entryOrMap.k === 'string' && entryOrMap.k) {
+incomingMap[entryOrMap.k] = entryOrMap;
+} else if (entryOrMap && typeof entryOrMap === 'object') {
+Object.keys(entryOrMap).forEach(function(k) {
+if (entryOrMap[k] && typeof entryOrMap[k] === 'object') incomingMap[k] = entryOrMap[k];
+});
+}
+const mergedRaw = fbMergePortalProgressMaps(cachedProg.items || {}, incomingMap);
+const fitted = fbFitProgressMapForBytes(mergedRaw, 54000);
+cachedProg.items = fitted.map;
+const projPath = activeTgt.base.replace(/^https:\/\/firestore\.googleapis\.com\/v1\//, '');
+const payloadStr = JSON.stringify({
+writes: [{
+update: {
+name: projPath + '/portalVariants/' + cachedProg.progDocId,
+fields: {
+ownerUid: { stringValue: cachedProg.ownerUid || FB_DEFAULT_OWNER_UID },
+mode: { stringValue: 'active' },
+hasCompleted: { booleanValue: false },
+tasksJson: { stringValue: fitted.jsonStr }
+}
+},
+updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
+}]
+});
+const useKeepalive = fbMeasureUtf8Bytes(payloadStr) <= 62000;
+const commitUrl = activeTgt.base + ':commit' + (activeTgt.key ? ('?key=' + encodeURIComponent(activeTgt.key)) : '');
+fetch(commitUrl, {
+method: 'POST',
+cache: 'no-store',
+credentials: 'omit',
+keepalive: useKeepalive,
+headers: { 'Content-Type': 'application/json' },
+body: payloadStr
+}).catch(function() {});
+return true;
+} catch (eKaP) {
 return false;
 }
 }
@@ -18063,12 +19313,6 @@ const handleGeneratedVariantData = function(data) {
 if (!data || !data.ok || !Array.isArray(data.tasks) || data.tasks.length === 0) {
 releaseBtn(false);
 if (data && (data.sessionExpired || data.authenticated === false)) {
-const hasFbBridge = typeof getStudentFbSessionPass === 'function' && Boolean(getStudentFbSessionPass(sess.email));
-if (hasFbBridge) {
-ensureGasSessionTokenUpgraded(sess, true, 14000);
-showCabinetLockToast('⏳ Обновили подключение к серверу заданий. Нажмите «Сгенерировать новый вариант» ещё раз.');
-return;
-}
 showStudentLoginGate('Сессия истекла. Войдите заново.');
 return;
 }
@@ -18218,10 +19462,12 @@ if (fbGenData && fbGenData.ok) {
 deliverGeneratedVariantDataOnce(fbGenData);
 return;
 }
+const fireGasGenerateRequest = function(hasRetriedSession) {
+const activeTok = String((sess && sess.sessionToken) || '').trim();
 const bodyStr = JSON.stringify({
 action: 'generate_trainer_variant',
 email: sess.email,
-sessionToken: String(sess.sessionToken || '').trim(),
+sessionToken: activeTok,
 variantNumber: nextNum,
 considerWeakTopics: useWeakPref,
 weakLines: weakAnalytics.weakLines,
@@ -18240,10 +19486,35 @@ credentials: 'omit',
 headers: { 'Content-Type': 'text/plain;charset=utf-8' },
 body: bodyStr
 }, 25000).then(function(gasData) {
+if (gasData && (gasData.sessionExpired || gasData.authenticated === false)) {
+const hasFbBridge = typeof getStudentFbSessionPass === 'function' && Boolean(getStudentFbSessionPass(sess.email));
+if (!hasRetriedSession && hasFbBridge && typeof ensureGasSessionTokenUpgraded === 'function') {
+return ensureGasSessionTokenUpgraded(sess, true, 14000).then(function(upgTok) {
+const latestSess = loadAuthenticatedStudentSession() || currentStudentSession || sess;
+const upgradedToken = String((upgTok && String(upgTok).indexOf('fb_') !== 0) ? upgTok : ((latestSess && latestSess.sessionToken) || '')).trim();
+if (upgradedToken && upgradedToken.indexOf('fb_') !== 0) {
+sess.sessionToken = upgradedToken;
+return fireGasGenerateRequest(true);
+}
+if (!trainerDelivered) deliverGeneratedVariantDataOnce(gasData);
+});
+}
+}
 if (!trainerDelivered) {
 deliverGeneratedVariantDataOnce(gasData);
 }
 });
+};
+const needPreUpgrade = String(sess.sessionToken || '').indexOf('fb_') === 0 && typeof getStudentFbSessionPass === 'function' && Boolean(getStudentFbSessionPass(sess.email)) && typeof ensureGasSessionTokenUpgraded === 'function';
+if (needPreUpgrade) {
+return ensureGasSessionTokenUpgraded(sess, false, 14000).then(function(upgTok) {
+if (upgTok && String(upgTok).indexOf('fb_') !== 0) {
+sess.sessionToken = String(upgTok);
+}
+return fireGasGenerateRequest(false);
+});
+}
+return fireGasGenerateRequest(false);
 })
 .catch(function() {
 if (trainerDelivered) return;
@@ -21903,25 +23174,16 @@ completeSuccessfulF5Restore();
 return;
 }
 const tryF5GasFallback = function() {
-if (GAS_WEB_APP_URL && currentStudentSession && currentStudentSession.email && currentStudentSession.sessionToken) {
-fetch(GAS_WEB_APP_URL, {
-method: 'POST',
-credentials: 'omit',
-headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-body: JSON.stringify({
-action: 'get_variant_tasks',
-email: currentStudentSession.email,
-sessionToken: currentStudentSession.sessionToken,
+if (GAS_WEB_APP_URL && currentStudentSession && currentStudentSession.email && currentStudentSession.sessionToken && typeof fetchVariantTasksShared === 'function') {
+fetchVariantTasksShared({
 tokenUuid: PERSONAL_TOKEN_ID || '',
-tokenId: PERSONAL_TOKEN_ID || '',
 variantTitle: cleanTitleRest,
-title: cleanTitleRest,
 taskIds: rIds.join(','),
 forActiveSolving: true,
-includeSolutions: false
+includeSolutions: false,
+__skipFirebaseMirror: true,
+timeoutMs: 25000
 })
-})
-.then(function(r) { return r && r.ok ? r.json() : null; })
 .then(function(gasData) {
 if (gasData && gasData.ok && Array.isArray(gasData.tasks) && gasData.tasks.length > 0) {
 saveVariantTasksToCache(PERSONAL_TOKEN_ID, '', cleanTitleRest, gasData.tasks);
@@ -22293,12 +23555,27 @@ firstAttemptPrimary: totalPrimary,
 firstAttemptMax: TOTAL_MAX_PRIMARY
 });
 }
+const closeTomb = buildSubmittedCloudTombstone(
+PERSONAL_TOKEN_ID || '',
+VARIANT_TITLE || '',
+(DECODED_URL_K && (DECODED_URL_K.v || DECODED_URL_K.id)) || '',
+Boolean(isRetakeSession),
+histRec.attemptNumber,
+Boolean(IS_FULL_EXAM_VARIANT),
+isTrainerCollectionNow
+);
+if (closeTomb) {
+flushCloudPortalProgressNow(true, closeTomb);
+}
 } catch (eAutoFin) {}
 }
 window.autoFinishActiveExamOnTabClose = autoFinishActiveExamOnTabClose;
 document.addEventListener('visibilitychange', function() {
 if (document.visibilityState !== 'hidden') return;
 if (isExplicitlyLoggedOutFlagSet()) return;
+if (!isExamSubmitted && !isViewingFromHistory && (hasStartedSession || isSessionActivelyRunning)) {
+flushCloudPortalProgressNow(true);
+}
 try {
 const pendingP2Vis = window.__fipiPendingPart2FlushPayload;
 if (pendingP2Vis && isExamSubmitted && !isViewingFromHistory && pendingP2Vis.email && typeof syncStudentPortalToFirebaseFromClient === 'function') {
@@ -22319,6 +23596,9 @@ if (isExplicitlyLoggedOutFlagSet()) return;
 if (isExamProtectionActive()) {
 autoFinishActiveExamOnTabClose();
 return;
+}
+if (!isExamSubmitted && !isViewingFromHistory && (hasStartedSession || isSessionActivelyRunning)) {
+flushCloudPortalProgressNow(true);
 }
 try {
 const pendingP2 = window.__fipiPendingPart2FlushPayload;
